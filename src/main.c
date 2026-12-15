@@ -17,7 +17,7 @@ PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
 #define GRID_N 64
 #define CELL_SIZE 1.4f
 #define VERTEX_COUNT ((GRID_N) * (GRID_N) * 6)
-#define PROP_COUNT 20
+#define PROP_COUNT 26
 #define TARGET_COUNT 6
 #define BULLET_COUNT 20
 #define MAX_MARKS 4
@@ -122,24 +122,56 @@ static unsigned int make_abgr(float r, float g, float b) {
     return 0xFF000000 | ((ib & 0xFF) << 16) | ((ig & 0xFF) << 8) | (ir & 0xFF);
 }
 
+/* GTA SA style micro-biomes: Mesa high ground (x>8, z<-4), Hollow basin (x<-8, z>4), and Badlands */
 static float terrain_height(float x, float z) {
-    float h1 = sinf(x * 0.10f) * cosf(z * 0.10f) * 3.4f;
-    float h2 = sinf(x * 0.045f + 0.6f) * cosf(z * 0.045f - 0.35f) * 4.8f;
-    float mesa = expf(-((x - 12.0f) * (x - 12.0f) + (z + 10.0f) * (z + 10.0f)) * 0.0028f) * 3.6f;
-    float bowl = -expf(-((x + 13.0f) * (x + 13.0f) + (z - 11.0f) * (z - 11.0f)) * 0.0032f) * 2.8f;
-    float ridge = sinf((x * 0.07f) - (z * 0.05f)) * 1.3f;
+    float h1 = sinf(x * 0.10f) * cosf(z * 0.10f) * 3.1f;
+    float h2 = sinf(x * 0.045f + 0.6f) * cosf(z * 0.045f - 0.35f) * 4.4f;
+    float mesa = expf(-((x - 13.0f) * (x - 13.0f) + (z + 11.0f) * (z + 11.0f)) * 0.0030f) * 4.4f;
+    float bowl = -expf(-((x + 13.0f) * (x + 13.0f) + (z - 12.0f) * (z - 12.0f)) * 0.0032f) * 3.2f;
+    float ridge = sinf((x * 0.07f) - (z * 0.05f)) * 1.2f;
     return h1 + h2 + mesa + bowl + ridge;
 }
 
-static unsigned int height_to_color(float h, int shade_boost) {
+/* Dirt trail leading from center toward Mesa (NE) and Hollow (SW) */
+static float trail_factor(float x, float z) {
+    float d_mesa = fabsf((z + 0.85f * x) - sinf(x * 0.14f) * 1.8f);
+    float t_mesa = (x >= -2.0f && x <= 22.0f) ? expf(-(d_mesa * d_mesa) * 0.14f) : 0.0f;
+
+    float d_hollow = fabsf((z - 0.90f * x) - cosf(z * 0.14f) * 1.8f);
+    float t_hollow = (x <= 2.0f && x >= -22.0f) ? expf(-(d_hollow * d_hollow) * 0.14f) : 0.0f;
+
+    return clampf(t_mesa + t_hollow, 0.0f, 1.0f);
+}
+
+static unsigned int world_point_color(float x, float z, float h, int shade_boost) {
     float t = clampf((h + 7.0f) / 15.5f, 0.0f, 1.0f);
-    int r = (int)lerpf(96.0f,  212.0f, t) + shade_boost;
-    int g = (int)lerpf(64.0f,  158.0f, t) + shade_boost;
-    int b = (int)lerpf(42.0f,  104.0f, t) + shade_boost;
-    r = (int)clampf((float)r, 0.0f, 255.0f);
-    g = (int)clampf((float)g, 0.0f, 255.0f);
-    b = (int)clampf((float)b, 0.0f, 255.0f);
-    return 0xFF000000 | ((b & 0xFF) << 16) | ((g & 0xFF) << 8) | (r & 0xFF);
+    float mesa_w = clampf(((x - 5.0f) - (z + 2.0f)) * 0.06f, 0.0f, 1.0f);
+    float hollow_w = clampf(((-x - 5.0f) + (z - 2.0f)) * 0.06f, 0.0f, 1.0f);
+    float trail = trail_factor(x, z);
+
+    float base_r = lerpf(98.0f,  208.0f, t);
+    float base_g = lerpf(66.0f,  156.0f, t);
+    float base_b = lerpf(44.0f,  104.0f, t);
+
+    /* Warm terracotta mesa tint */
+    base_r = lerpf(base_r, 218.0f, mesa_w * 0.45f);
+    base_g = lerpf(base_g, 134.0f, mesa_w * 0.45f);
+    base_b = lerpf(base_b,  86.0f, mesa_w * 0.45f);
+
+    /* Cooler slate-earth hollow tint */
+    base_r = lerpf(base_r,  92.0f, hollow_w * 0.42f);
+    base_g = lerpf(base_g,  88.0f, hollow_w * 0.42f);
+    base_b = lerpf(base_b,  84.0f, hollow_w * 0.42f);
+
+    /* Packed dusty trail highlight */
+    base_r = lerpf(base_r, 224.0f, trail * 0.35f);
+    base_g = lerpf(base_g, 182.0f, trail * 0.35f);
+    base_b = lerpf(base_b, 132.0f, trail * 0.35f);
+
+    int r = (int)(base_r + shade_boost);
+    int g = (int)(base_g + shade_boost);
+    int b = (int)(base_b + shade_boost);
+    return make_abgr((float)r, (float)g, (float)b);
 }
 
 static void build_terrain_mesh(void) {
@@ -161,13 +193,13 @@ static void build_terrain_mesh(void) {
             int boost1 = (int)clampf(((y00 + y01) - (y10 + y11)) * 18.0f, -20.0f, 20.0f);
             int boost2 = -boost1;
 
-            unsigned int c00_a = height_to_color(y00, boost1);
-            unsigned int c01_a = height_to_color(y01, boost1);
-            unsigned int c10_a = height_to_color(y10, boost1);
+            unsigned int c00_a = world_point_color(x0, z0, y00, boost1);
+            unsigned int c01_a = world_point_color(x0, z1, y01, boost1);
+            unsigned int c10_a = world_point_color(x1, z0, y10, boost1);
 
-            unsigned int c10_b = height_to_color(y10, boost2);
-            unsigned int c01_b = height_to_color(y01, boost2);
-            unsigned int c11_b = height_to_color(y11, boost2);
+            unsigned int c10_b = world_point_color(x1, z0, y10, boost2);
+            unsigned int c01_b = world_point_color(x0, z1, y01, boost2);
+            unsigned int c11_b = world_point_color(x1, z1, y11, boost2);
 
             g_terrain[idx++] = (TerrainVertex){ c00_a, x0, y00, z0 };
             g_terrain[idx++] = (TerrainVertex){ c01_a, x0, y01, z1 };
@@ -183,7 +215,7 @@ static void build_terrain_mesh(void) {
 }
 
 static void init_props(void) {
-    /* Mix of tall rocks, low cover stones, pillars, and elongated walls */
+    /* Cover rocks, walls, pillars, and distant GTA-SA style silhouette landmarks */
     float layout[PROP_COUNT][7] = {
         {  7.0f,   5.5f, 2.6f, 2.1f, 2.0f, 1.0f, 0.0f },
         { -8.5f,   7.5f, 4.4f, 2.2f, 1.1f, 1.0f, 1.0f },
@@ -204,7 +236,14 @@ static void init_props(void) {
         {-15.0f,  10.0f, 3.2f, 2.5f, 2.8f, 1.0f, 0.0f },
         {-11.0f,  15.5f, 2.3f, 1.4f, 2.1f, 1.0f, 0.0f },
         {  0.0f, -23.0f, 4.8f, 2.4f, 1.2f, 1.0f, 1.0f },
-        { 24.0f,  14.0f, 1.3f, 3.8f, 1.3f, 1.0f, 0.0f }
+        { 24.0f,  14.0f, 1.3f, 3.8f, 1.3f, 1.0f, 0.0f },
+        /* Horizon landmarks for zone identity */
+        { 28.0f, -24.0f, 5.5f, 9.5f, 5.5f, 0.0f, 0.0f },
+        {-27.0f,  25.0f, 5.0f, 8.5f, 5.0f, 0.0f, 0.0f },
+        {-28.0f, -25.0f, 4.5f, 7.5f, 4.5f, 0.0f, 0.0f },
+        { 29.0f,  24.0f, 4.2f, 7.0f, 4.2f, 0.0f, 0.0f },
+        { 18.0f, -26.0f, 3.2f, 6.2f, 3.2f, 0.0f, 0.0f },
+        {-19.0f,  26.0f, 3.0f, 6.0f, 3.0f, 0.0f, 0.0f }
     };
 
     for (int i = 0; i < PROP_COUNT; i++) {
@@ -218,7 +257,7 @@ static void init_props(void) {
         float gy = terrain_height(px, pz);
 
         g_props[i].x = px;
-        g_props[i].y = gy - 0.3f;
+        g_props[i].y = gy - 0.35f;
         g_props[i].z = pz;
         g_props[i].sx = sx;
         g_props[i].sy = sy;
@@ -227,7 +266,16 @@ static void init_props(void) {
         g_props[i].yaw = wall ? 0.0f : (i * 0.63f);
         g_props[i].is_cover = cov;
         g_props[i].is_wall = wall;
-        g_props[i].color = wall ? 0xFF6B5A4C : (cov ? ((sy >= 1.8f) ? 0xFF535E68 : 0xFF636B70) : 0xFF5A524A);
+
+        if (i >= 20) {
+            g_props[i].color = (px > 0.0f) ? 0xFF474E6A : 0xFF4F463E;
+        } else if (wall) {
+            g_props[i].color = 0xFF6B5A4C;
+        } else if (cov) {
+            g_props[i].color = (sy >= 1.8f) ? 0xFF535E68 : 0xFF636B70;
+        } else {
+            g_props[i].color = 0xFF5A524A;
+        }
     }
 }
 
@@ -539,7 +587,6 @@ int main(void) {
         int dpad_down  = (pad.Buttons & PSP_CTRL_DOWN) != 0;
         int any_dpad = dpad_left || dpad_right || dpad_up || dpad_down;
 
-        /* Toggle Dead Eye with L1 + Circle */
         if (aiming && (pressed & PSP_CTRL_CIRCLE) && !ragdoll_mode) {
             if (dead_eye_active) {
                 dead_eye_active = 0;
@@ -573,7 +620,6 @@ int main(void) {
 
         float world_dt = dead_eye_active ? (dt * 0.28f) : dt;
 
-        /* Cover detection on both tall and low cover props/walls/pillars */
         int near_cover = -1;
         if (!mounted && !ragdoll_mode && grounded) {
             float best_cd = 1.45f;
@@ -593,7 +639,6 @@ int main(void) {
         int in_cover = (near_cover >= 0);
         int peeking_shot = in_cover && (aiming || want_shoot || (volley_remaining > 0));
 
-        /* Update D-Pad peek direction when in cover on pillars or low objects */
         if (in_cover && peeking_shot && !g_props[near_cover].is_wall) {
             float rx = -cosf(cam_yaw);
             float rz =  sinf(cam_yaw);
@@ -614,7 +659,6 @@ int main(void) {
             dpad_peek_z = lerpf(dpad_peek_z, 0.0f, clampf(10.0f * dt, 0.0f, 1.0f));
         }
 
-        /* Camera control: manual D-pad overrides aim/mount, and stays where user points on horse */
         int manual_turn = dpad_left || dpad_right;
         float aim_turn_speed = aiming ? 1.65f : 2.15f;
         if (dpad_left)  cam_yaw = wrap_angle(cam_yaw - aim_turn_speed * dt);
@@ -998,7 +1042,6 @@ int main(void) {
                 float tgt_peek_z = 0.0f;
                 if (peeking_shot && near_cover >= 0) {
                     if (g_props[near_cover].is_wall) {
-                        /* Realistic wall peek: lean along wall tangent / toward open aim side */
                         float tx = (g_props[near_cover].sx >= g_props[near_cover].sz) ? 1.0f : 0.0f;
                         float tz = (g_props[near_cover].sx >= g_props[near_cover].sz) ? 0.0f : 1.0f;
                         float aim_dot = sinf(cam_yaw) * tx + cosf(cam_yaw) * tz;
@@ -1006,7 +1049,6 @@ int main(void) {
                         tgt_peek_x = tx * sign * 0.55f;
                         tgt_peek_z = tz * sign * 0.55f;
                     } else {
-                        /* Pillars & low/tall objects: use D-pad peek offset if set, else default lateral/aim peek */
                         if (fabsf(dpad_peek_x) > 0.02f || fabsf(dpad_peek_z) > 0.02f) {
                             tgt_peek_x = dpad_peek_x;
                             tgt_peek_z = dpad_peek_z;
@@ -1221,12 +1263,28 @@ int main(void) {
             round_reset_timer = 0.0f;
         }
 
+        /* Zone-aware atmospheric mood (Mesa vs Hollow vs Badlands) */
+        float mesa_mood = clampf(((px - 6.0f) - (pz + 3.0f)) * 0.06f, 0.0f, 1.0f);
+        float hollow_mood = clampf(((-px - 6.0f) + (pz - 3.0f)) * 0.06f, 0.0f, 1.0f);
         float elev_t = clampf((py + 4.0f) / 10.0f, 0.0f, 1.0f);
-        float tgt_r = dead_eye_active ? 196.0f : (aiming ? 158.0f : lerpf(184.0f, 198.0f, elev_t));
-        float tgt_g = dead_eye_active ? 142.0f : (aiming ? 143.0f : lerpf(164.0f, 148.0f, elev_t));
-        float tgt_b = dead_eye_active ?  86.0f : (aiming ? 117.0f : lerpf(140.0f, 118.0f, elev_t));
+
+        float base_fog_r = lerpf(184.0f, 206.0f, elev_t);
+        float base_fog_g = lerpf(164.0f, 146.0f, elev_t);
+        float base_fog_b = lerpf(140.0f, 112.0f, elev_t);
+
+        base_fog_r = lerpf(base_fog_r, 214.0f, mesa_mood * 0.35f);
+        base_fog_g = lerpf(base_fog_g, 148.0f, mesa_mood * 0.35f);
+        base_fog_b = lerpf(base_fog_b, 104.0f, mesa_mood * 0.35f);
+
+        base_fog_r = lerpf(base_fog_r, 128.0f, hollow_mood * 0.35f);
+        base_fog_g = lerpf(base_fog_g, 134.0f, hollow_mood * 0.35f);
+        base_fog_b = lerpf(base_fog_b, 142.0f, hollow_mood * 0.35f);
+
+        float tgt_r = dead_eye_active ? 196.0f : (aiming ? 158.0f : base_fog_r);
+        float tgt_g = dead_eye_active ? 142.0f : (aiming ? 143.0f : base_fog_g);
+        float tgt_b = dead_eye_active ?  86.0f : (aiming ? 117.0f : base_fog_b);
         float tgt_near = dead_eye_active ? 10.5f : (aiming ? 12.0f : lerpf(14.0f, 16.0f, elev_t));
-        float tgt_far  = dead_eye_active ? 36.0f : (aiming ? 40.0f : lerpf(46.0f, 52.0f, elev_t));
+        float tgt_far  = dead_eye_active ? 36.0f : (aiming ? 40.0f : lerpf(48.0f, 54.0f, elev_t));
 
         float fog_smooth = clampf(4.5f * dt, 0.0f, 1.0f);
         fog_r = lerpf(fog_r, tgt_r, fog_smooth);
