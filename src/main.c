@@ -17,7 +17,7 @@ PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
 #define GRID_N 64
 #define CELL_SIZE 1.4f
 #define VERTEX_COUNT ((GRID_N) * (GRID_N) * 6)
-#define PROP_COUNT 26
+#define PROP_COUNT 38
 #define TARGET_COUNT 6
 #define BULLET_COUNT 20
 #define MAX_MARKS 4
@@ -122,17 +122,27 @@ static unsigned int make_abgr(float r, float g, float b) {
     return 0xFF000000 | ((ib & 0xFF) << 16) | ((ig & 0xFF) << 8) | (ir & 0xFF);
 }
 
-/* GTA SA style micro-biomes: Mesa high ground (x>8, z<-4), Hollow basin (x<-8, z>4), and Badlands */
-static float terrain_height(float x, float z) {
-    float h1 = sinf(x * 0.10f) * cosf(z * 0.10f) * 3.1f;
-    float h2 = sinf(x * 0.045f + 0.6f) * cosf(z * 0.045f - 0.35f) * 4.4f;
-    float mesa = expf(-((x - 13.0f) * (x - 13.0f) + (z + 11.0f) * (z + 11.0f)) * 0.0030f) * 4.4f;
-    float bowl = -expf(-((x + 13.0f) * (x + 13.0f) + (z - 12.0f) * (z - 12.0f)) * 0.0032f) * 3.2f;
-    float ridge = sinf((x * 0.07f) - (z * 0.05f)) * 1.2f;
-    return h1 + h2 + mesa + bowl + ridge;
+/* Flatten ground gently around New Austin town pocket (x: 10..22, z: 8..20) so buildings sit cleanly */
+static float town_flatten_factor(float x, float z) {
+    float dx = (x - 16.0f) / 7.5f;
+    float dz = (z - 14.0f) / 7.5f;
+    return clampf(expf(-(dx * dx + dz * dz) * 1.4f), 0.0f, 1.0f);
 }
 
-/* Dirt trail leading from center toward Mesa (NE) and Hollow (SW) */
+static float terrain_height(float x, float z) {
+    float h1 = sinf(x * 0.10f) * cosf(z * 0.10f) * 3.0f;
+    float h2 = sinf(x * 0.045f + 0.6f) * cosf(z * 0.045f - 0.35f) * 4.2f;
+    float mesa = expf(-((x - 13.0f) * (x - 13.0f) + (z + 11.0f) * (z + 11.0f)) * 0.0030f) * 4.2f;
+    float bowl = -expf(-((x + 13.0f) * (x + 13.0f) + (z - 12.0f) * (z - 12.0f)) * 0.0032f) * 3.0f;
+    float ridge = sinf((x * 0.07f) - (z * 0.05f)) * 1.1f;
+
+    float raw_h = h1 + h2 + mesa + bowl + ridge;
+    float tf = town_flatten_factor(x, z);
+    float town_pad_y = 0.6f;
+    return lerpf(raw_h, town_pad_y, tf);
+}
+
+/* Dirt trails linking center to Mesa (NE), Hollow (SW), and New Austin Town (SE) */
 static float trail_factor(float x, float z) {
     float d_mesa = fabsf((z + 0.85f * x) - sinf(x * 0.14f) * 1.8f);
     float t_mesa = (x >= -2.0f && x <= 22.0f) ? expf(-(d_mesa * d_mesa) * 0.14f) : 0.0f;
@@ -140,33 +150,40 @@ static float trail_factor(float x, float z) {
     float d_hollow = fabsf((z - 0.90f * x) - cosf(z * 0.14f) * 1.8f);
     float t_hollow = (x <= 2.0f && x >= -22.0f) ? expf(-(d_hollow * d_hollow) * 0.14f) : 0.0f;
 
-    return clampf(t_mesa + t_hollow, 0.0f, 1.0f);
+    float d_town = fabsf((z - 0.88f * x) - sinf(x * 0.12f) * 1.2f);
+    float t_town = (x >= -1.0f && x <= 22.0f && z >= -1.0f && z <= 20.0f) ? expf(-(d_town * d_town) * 0.16f) : 0.0f;
+
+    return clampf(t_mesa + t_hollow + t_town, 0.0f, 1.0f);
 }
 
 static unsigned int world_point_color(float x, float z, float h, int shade_boost) {
     float t = clampf((h + 7.0f) / 15.5f, 0.0f, 1.0f);
     float mesa_w = clampf(((x - 5.0f) - (z + 2.0f)) * 0.06f, 0.0f, 1.0f);
     float hollow_w = clampf(((-x - 5.0f) + (z - 2.0f)) * 0.06f, 0.0f, 1.0f);
+    float town_w = town_flatten_factor(x, z);
     float trail = trail_factor(x, z);
 
     float base_r = lerpf(98.0f,  208.0f, t);
     float base_g = lerpf(66.0f,  156.0f, t);
     float base_b = lerpf(44.0f,  104.0f, t);
 
-    /* Warm terracotta mesa tint */
     base_r = lerpf(base_r, 218.0f, mesa_w * 0.45f);
     base_g = lerpf(base_g, 134.0f, mesa_w * 0.45f);
     base_b = lerpf(base_b,  86.0f, mesa_w * 0.45f);
 
-    /* Cooler slate-earth hollow tint */
     base_r = lerpf(base_r,  92.0f, hollow_w * 0.42f);
     base_g = lerpf(base_g,  88.0f, hollow_w * 0.42f);
     base_b = lerpf(base_b,  84.0f, hollow_w * 0.42f);
 
-    /* Packed dusty trail highlight */
-    base_r = lerpf(base_r, 224.0f, trail * 0.35f);
-    base_g = lerpf(base_g, 182.0f, trail * 0.35f);
-    base_b = lerpf(base_b, 132.0f, trail * 0.35f);
+    /* Dusty New Austin town ground */
+    base_r = lerpf(base_r, 196.0f, town_w * 0.40f);
+    base_g = lerpf(base_g, 152.0f, town_w * 0.40f);
+    base_b = lerpf(base_b, 106.0f, town_w * 0.40f);
+
+    /* Packed road highlight */
+    base_r = lerpf(base_r, 224.0f, trail * 0.36f);
+    base_g = lerpf(base_g, 182.0f, trail * 0.36f);
+    base_b = lerpf(base_b, 132.0f, trail * 0.36f);
 
     int r = (int)(base_r + shade_boost);
     int g = (int)(base_g + shade_boost);
@@ -194,20 +211,21 @@ static void build_terrain_mesh(void) {
             int boost2 = -boost1;
 
             unsigned int c00_a = world_point_color(x0, z0, y00, boost1);
-            unsigned int c01_a = world_point_color(x0, z1, y01, boost1);
             unsigned int c10_a = world_point_color(x1, z0, y10, boost1);
+            unsigned int c01_a = world_point_color(x0, z1, y01, boost1);
 
             unsigned int c10_b = world_point_color(x1, z0, y10, boost2);
-            unsigned int c01_b = world_point_color(x0, z1, y01, boost2);
             unsigned int c11_b = world_point_color(x1, z1, y11, boost2);
+            unsigned int c01_b = world_point_color(x0, z1, y01, boost2);
 
+            /* Counter-clockwise when viewed from +Y so top faces are never culled */
             g_terrain[idx++] = (TerrainVertex){ c00_a, x0, y00, z0 };
-            g_terrain[idx++] = (TerrainVertex){ c01_a, x0, y01, z1 };
             g_terrain[idx++] = (TerrainVertex){ c10_a, x1, y10, z0 };
+            g_terrain[idx++] = (TerrainVertex){ c01_a, x0, y01, z1 };
 
             g_terrain[idx++] = (TerrainVertex){ c10_b, x1, y10, z0 };
-            g_terrain[idx++] = (TerrainVertex){ c01_b, x0, y01, z1 };
             g_terrain[idx++] = (TerrainVertex){ c11_b, x1, y11, z1 };
+            g_terrain[idx++] = (TerrainVertex){ c01_b, x0, y01, z1 };
         }
     }
 
@@ -215,84 +233,104 @@ static void build_terrain_mesh(void) {
 }
 
 static void init_props(void) {
-    /* Cover rocks, walls, pillars, and distant GTA-SA style silhouette landmarks */
-    float layout[PROP_COUNT][7] = {
-        {  7.0f,   5.5f, 2.6f, 2.1f, 2.0f, 1.0f, 0.0f },
-        { -8.5f,   7.5f, 4.4f, 2.2f, 1.1f, 1.0f, 1.0f },
-        {  9.5f,  -7.5f, 2.2f, 1.35f, 1.8f, 1.0f, 0.0f },
-        { -6.5f,  -9.5f, 2.7f, 2.9f, 2.2f, 1.0f, 0.0f },
-        { 15.0f,   2.0f, 1.2f, 2.5f, 4.6f, 1.0f, 1.0f },
-        {-15.5f,  -3.5f, 2.4f, 1.4f, 2.0f, 1.0f, 0.0f },
-        {  2.0f,  16.0f, 4.2f, 1.5f, 1.1f, 1.0f, 1.0f },
-        { -2.5f, -16.0f, 2.3f, 1.3f, 1.9f, 1.0f, 0.0f },
-        { 11.5f,  11.0f, 1.2f, 4.2f, 1.2f, 1.0f, 0.0f },
-        {-12.0f,  12.5f, 1.2f, 3.6f, 1.2f, 1.0f, 0.0f },
-        { 12.5f, -13.0f, 1.2f, 4.6f, 1.2f, 1.0f, 0.0f },
-        {-13.0f, -12.0f, 1.2f, 3.2f, 1.2f, 1.0f, 0.0f },
-        { 22.0f,  -8.0f, 3.4f, 2.6f, 3.0f, 1.0f, 0.0f },
-        {-21.0f,   9.0f, 3.0f, 2.4f, 3.2f, 1.0f, 0.0f },
-        { 14.0f, -11.0f, 3.6f, 3.0f, 2.6f, 1.0f, 0.0f },
-        { 10.5f, -14.5f, 2.5f, 2.1f, 2.4f, 1.0f, 0.0f },
-        {-15.0f,  10.0f, 3.2f, 2.5f, 2.8f, 1.0f, 0.0f },
-        {-11.0f,  15.5f, 2.3f, 1.4f, 2.1f, 1.0f, 0.0f },
-        {  0.0f, -23.0f, 4.8f, 2.4f, 1.2f, 1.0f, 1.0f },
-        { 24.0f,  14.0f, 1.3f, 3.8f, 1.3f, 1.0f, 0.0f },
-        /* Horizon landmarks for zone identity */
-        { 28.0f, -24.0f, 5.5f, 9.5f, 5.5f, 0.0f, 0.0f },
-        {-27.0f,  25.0f, 5.0f, 8.5f, 5.0f, 0.0f, 0.0f },
-        {-28.0f, -25.0f, 4.5f, 7.5f, 4.5f, 0.0f, 0.0f },
-        { 29.0f,  24.0f, 4.2f, 7.0f, 4.2f, 0.0f, 0.0f },
-        { 18.0f, -26.0f, 3.2f, 6.2f, 3.2f, 0.0f, 0.0f },
-        {-19.0f,  26.0f, 3.0f, 6.0f, 3.0f, 0.0f, 0.0f }
+    /* { x, z, sx, sy, sz, is_cover, is_wall, yaw, color } */
+    float layout[PROP_COUNT][9] = {
+        /* 0..7: Badlands / Mesa / Hollow cover & walls */
+        {  7.0f,   5.5f, 2.6f, 2.1f, 2.0f, 1.0f, 0.0f,  0.4f, 0xFF535E68 },
+        { -8.5f,   7.5f, 4.4f, 2.2f, 1.1f, 1.0f, 1.0f,  0.0f, 0xFF6B5A4C },
+        {  9.5f,  -7.5f, 2.2f, 1.35f,1.8f, 1.0f, 0.0f, -0.3f, 0xFF636B70 },
+        { -6.5f,  -9.5f, 2.7f, 2.9f, 2.2f, 1.0f, 0.0f,  0.8f, 0xFF535E68 },
+        { 15.0f,   2.0f, 1.2f, 2.5f, 4.6f, 1.0f, 1.0f,  0.0f, 0xFF6B5A4C },
+        {-15.5f,  -3.5f, 2.4f, 1.4f, 2.0f, 1.0f, 0.0f,  0.2f, 0xFF636B70 },
+        {  2.0f,  16.0f, 4.2f, 1.5f, 1.1f, 1.0f, 1.0f,  0.0f, 0xFF6B5A4C },
+        { -2.5f, -16.0f, 2.3f, 1.3f, 1.9f, 1.0f, 0.0f, -0.5f, 0xFF636B70 },
+
+        /* 8..11: Pillars */
+        { 11.5f,  11.0f, 1.2f, 4.2f, 1.2f, 1.0f, 0.0f,  0.0f, 0xFF535E68 },
+        {-12.0f,  12.5f, 1.2f, 3.6f, 1.2f, 1.0f, 0.0f,  0.0f, 0xFF535E68 },
+        { 12.5f, -13.0f, 1.2f, 4.6f, 1.2f, 1.0f, 0.0f,  0.0f, 0xFF535E68 },
+        {-13.0f, -12.0f, 1.2f, 3.2f, 1.2f, 1.0f, 0.0f,  0.0f, 0xFF535E68 },
+
+        /* 12..19: Outpost & rocks */
+        { 22.0f,  -8.0f, 3.4f, 2.6f, 3.0f, 0.0f, 0.0f,  0.3f, 0xFF5A524A },
+        {-21.0f,   9.0f, 3.0f, 2.4f, 3.2f, 0.0f, 0.0f, -0.4f, 0xFF5A524A },
+        { 14.0f, -11.0f, 3.6f, 3.0f, 2.6f, 0.0f, 0.0f,  0.1f, 0xFF5A524A },
+        { 10.5f, -14.5f, 2.5f, 2.1f, 2.4f, 1.0f, 0.0f,  0.5f, 0xFF535E68 },
+        {-15.0f,  10.0f, 3.2f, 2.5f, 2.8f, 0.0f, 0.0f, -0.2f, 0xFF5A524A },
+        {-11.0f,  15.5f, 2.3f, 1.4f, 2.1f, 1.0f, 0.0f,  0.7f, 0xFF636B70 },
+        {  0.0f, -23.0f, 4.8f, 2.4f, 1.2f, 1.0f, 1.0f,  0.0f, 0xFF6B5A4C },
+        { 24.0f,  14.0f, 1.3f, 3.8f, 1.3f, 1.0f, 0.0f,  0.0f, 0xFF535E68 },
+
+        /* 20..25: Distant horizon landmarks */
+        { 28.0f, -24.0f, 5.5f, 9.5f, 5.5f, 0.0f, 0.0f,  0.2f, 0xFF474E6A },
+        {-27.0f,  25.0f, 5.0f, 8.5f, 5.0f, 0.0f, 0.0f, -0.3f, 0xFF4F463E },
+        {-28.0f, -25.0f, 4.5f, 7.5f, 4.5f, 0.0f, 0.0f,  0.5f, 0xFF4F463E },
+        { 29.0f,  24.0f, 4.2f, 7.0f, 4.2f, 0.0f, 0.0f, -0.2f, 0xFF474E6A },
+        { 18.0f, -26.0f, 3.2f, 6.2f, 3.2f, 0.0f, 0.0f,  0.1f, 0xFF474E6A },
+        {-19.0f,  26.0f, 3.0f, 6.0f, 3.0f, 0.0f, 0.0f,  0.4f, 0xFF4F463E },
+
+        /* 26..37: New Austin frontier town pocket (x: 11..21, z: 9..19) */
+        { 12.2f,  10.2f, 3.4f, 3.1f, 3.2f, 0.0f, 0.0f,  0.0f, 0xFF4C3422 }, /* Saloon / Store block */
+        { 12.2f,  10.2f, 3.6f, 0.55f,3.4f, 0.0f, 0.0f,  0.0f, 0xFF332216 }, /* False-front / roof cap */
+        { 12.5f,  16.8f, 3.8f, 2.7f, 3.0f, 0.0f, 0.0f,  0.0f, 0xFF5A3D28 }, /* Ranch / Sheriff building */
+        { 18.8f,  10.5f, 3.2f, 2.9f, 3.4f, 0.0f, 0.0f,  0.0f, 0xFF523824 }, /* General store block */
+        { 19.2f,  16.5f, 3.5f, 2.5f, 3.2f, 0.0f, 0.0f,  0.0f, 0xFF473020 }, /* Barn / shed block */
+        { 20.6f,  13.5f, 1.4f, 6.8f, 1.4f, 0.0f, 0.0f,  0.0f, 0xFF3A271A }, /* Town clock/water tower */
+        { 14.5f,  12.4f, 2.4f, 1.25f,0.75f,1.0f, 1.0f,  0.0f, 0xFF6E533B }, /* Low street cover fence/trough */
+        { 17.2f,  15.2f, 2.4f, 1.25f,0.75f,1.0f, 1.0f,  0.0f, 0xFF6E533B }, /* Opposite street cover */
+        { 14.2f,   9.4f, 2.2f, 1.35f,0.80f,1.0f, 1.0f,  0.0f, 0xFF6E533B }, /* North town porch cover */
+        { 17.6f,  17.8f, 2.2f, 1.35f,0.80f,1.0f, 1.0f,  0.0f, 0xFF6E533B }, /* South town porch cover */
+        { 10.6f,  13.5f, 1.1f, 3.4f, 1.1f, 1.0f, 0.0f,  0.0f, 0xFF535E68 }, /* West entrance pillar */
+        { 15.8f,  19.2f, 3.6f, 1.4f, 1.0f, 1.0f, 1.0f,  0.0f, 0xFF6B5A4C }  /* South town wall */
     };
 
     for (int i = 0; i < PROP_COUNT; i++) {
         float px = layout[i][0];
-        float pz = layout[i][1];
+        float pz = layout[i][2 - 1]; /* x = [0], z = [1] */
+        pz = layout[i][1];
         float sx = layout[i][2];
         float sy = layout[i][3];
         float sz = layout[i][4];
         int cov = (layout[i][5] > 0.5f);
         int wall = (layout[i][6] > 0.5f);
+        float yaw = layout[i][7];
+        unsigned int col = (unsigned int)layout[i][8];
+
         float gy = terrain_height(px, pz);
+        float base_y = gy - 0.25f;
+        /* Roof cap sits on top of prop 26 */
+        if (i == 27) {
+            base_y = terrain_height(layout[26][0], layout[26][1]) + layout[26][3] - 0.25f;
+        }
 
         g_props[i].x = px;
-        g_props[i].y = gy - 0.35f;
+        g_props[i].y = base_y;
         g_props[i].z = pz;
         g_props[i].sx = sx;
         g_props[i].sy = sy;
         g_props[i].sz = sz;
         g_props[i].radius = ((sx + sz) * 0.25f) + 0.35f;
-        g_props[i].yaw = wall ? 0.0f : (i * 0.63f);
+        g_props[i].yaw = yaw;
         g_props[i].is_cover = cov;
         g_props[i].is_wall = wall;
-
-        if (i >= 20) {
-            g_props[i].color = (px > 0.0f) ? 0xFF474E6A : 0xFF4F463E;
-        } else if (wall) {
-            g_props[i].color = 0xFF6B5A4C;
-        } else if (cov) {
-            g_props[i].color = (sy >= 1.8f) ? 0xFF535E68 : 0xFF636B70;
-        } else {
-            g_props[i].color = 0xFF5A524A;
-        }
+        g_props[i].color = col;
     }
 }
 
 static void init_targets(int seed_offset) {
     float coords[TARGET_COUNT][2] = {
-        {  5.5f,   9.5f },
-        { -9.0f,   3.5f },
-        { 12.0f,  -4.0f },
-        { -5.0f, -12.5f },
-        { 17.5f,   9.0f },
-        {-14.0f,  -8.0f }
+        { 15.6f,  11.2f }, /* Inside New Austin street */
+        { 16.2f,  16.4f }, /* South New Austin street */
+        { -9.0f,   3.5f }, /* Hollow */
+        { 12.0f,  -4.0f }, /* Mesa slope */
+        { -5.0f, -12.5f }, /* North ridge */
+        { -14.0f, -8.0f }  /* West badlands */
     };
 
     for (int i = 0; i < TARGET_COUNT; i++) {
         int idx = (i + seed_offset) % TARGET_COUNT;
-        float shift_x = ((seed_offset % 3) - 1) * 1.6f;
-        float shift_z = (((seed_offset + 1) % 3) - 1) * 1.6f;
+        float shift_x = ((seed_offset % 3) - 1) * 1.1f;
+        float shift_z = (((seed_offset + 1) % 3) - 1) * 1.1f;
         g_targets[i].x = coords[idx][0] + shift_x;
         g_targets[i].z = coords[idx][1] + shift_z;
         g_targets[i].y = terrain_height(g_targets[i].x, g_targets[i].z);
@@ -354,13 +392,14 @@ static void draw_box_entity(float px, float py, float pz,
             {-hx, 0.0f, -hz}, { hx, 0.0f, -hz}, { hx, 1.0f, -hz}, {-hx, 1.0f, -hz},
             {-hx, 0.0f,  hz}, { hx, 0.0f,  hz}, { hx, 1.0f,  hz}, {-hx, 1.0f,  hz}
         };
+        /* Outward-facing CCW triangles for right-handed box */
         int quads[6][4] = {
-            {0, 3, 2, 1},
-            {4, 5, 6, 7},
-            {0, 4, 7, 3},
-            {1, 2, 6, 5},
-            {3, 7, 6, 2},
-            {0, 1, 5, 4}
+            {0, 3, 2, 1}, /* -Z back */
+            {4, 5, 6, 7}, /* +Z front */
+            {0, 4, 7, 3}, /* -X left */
+            {1, 2, 6, 5}, /* +X right */
+            {3, 7, 6, 2}, /* +Y top */
+            {0, 1, 5, 4}  /* -Y bottom */
         };
         int k = 0;
         for (int f = 0; f < 6; f++) {
@@ -480,7 +519,7 @@ static void init_gu(void) {
     sceGuShadeModel(GU_FLAT);
 
     sceGuEnable(GU_FOG);
-    sceGuFog(14.0f, 46.0f, 0xFF8CA4B8);
+    sceGuFog(14.0f, 48.0f, 0xFF8CA4B8);
 
     sceGuFinish();
     sceGuSync(0, 0);
@@ -550,7 +589,7 @@ int main(void) {
     float cam_look_x = px, cam_look_y = py + 1.2f, cam_look_z = pz;
 
     float fog_r = 184.0f, fog_g = 164.0f, fog_b = 140.0f;
-    float fog_near = 14.0f, fog_far = 46.0f;
+    float fog_near = 14.0f, fog_far = 48.0f;
 
     unsigned int prev_tick = sceKernelGetSystemTimeLow();
 
@@ -1180,7 +1219,7 @@ int main(void) {
                     float pdz = g_bullets[i].z - g_props[p].z;
                     if ((pdx * pdx + pdz * pdz) <= (g_props[p].radius * g_props[p].radius) &&
                         g_bullets[i].y >= g_props[p].y &&
-                        g_bullets[i].y <= g_props[p].y + g_props[p].sy) {
+                        g_bullets[i].y <= g_props[i].y + g_props[p].sy) {
                         blocked_by_cover = 1;
                         break;
                     }
@@ -1263,9 +1302,9 @@ int main(void) {
             round_reset_timer = 0.0f;
         }
 
-        /* Zone-aware atmospheric mood (Mesa vs Hollow vs Badlands) */
         float mesa_mood = clampf(((px - 6.0f) - (pz + 3.0f)) * 0.06f, 0.0f, 1.0f);
         float hollow_mood = clampf(((-px - 6.0f) + (pz - 3.0f)) * 0.06f, 0.0f, 1.0f);
+        float town_mood = town_flatten_factor(px, pz);
         float elev_t = clampf((py + 4.0f) / 10.0f, 0.0f, 1.0f);
 
         float base_fog_r = lerpf(184.0f, 206.0f, elev_t);
@@ -1279,6 +1318,10 @@ int main(void) {
         base_fog_r = lerpf(base_fog_r, 128.0f, hollow_mood * 0.35f);
         base_fog_g = lerpf(base_fog_g, 134.0f, hollow_mood * 0.35f);
         base_fog_b = lerpf(base_fog_b, 142.0f, hollow_mood * 0.35f);
+
+        base_fog_r = lerpf(base_fog_r, 204.0f, town_mood * 0.25f);
+        base_fog_g = lerpf(base_fog_g, 168.0f, town_mood * 0.25f);
+        base_fog_b = lerpf(base_fog_b, 128.0f, town_mood * 0.25f);
 
         float tgt_r = dead_eye_active ? 196.0f : (aiming ? 158.0f : base_fog_r);
         float tgt_g = dead_eye_active ? 142.0f : (aiming ? 143.0f : base_fog_g);
