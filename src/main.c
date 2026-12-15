@@ -546,6 +546,7 @@ int main(void) {
 
         float world_dt = dead_eye_active ? (dt * 0.28f) : dt;
 
+        /* Detect nearby cover prop for hide-and-shoot */
         int near_cover = -1;
         if (!mounted && !ragdoll_mode && grounded) {
             float best_cd = 1.35f;
@@ -702,14 +703,12 @@ int main(void) {
         }
 
         if (mounted) {
-            /* Brake, hold, and pivot turn instead of fast reverse */
-            float stick_fwd = -ly;
-            int rein_back = (stick_fwd < -0.05f);
+            /* Realistic horse braking & rein-in: pulling stick back brakes instead of fast reverse */
             float turn_input = -lx;
-            float base_turn = lerpf(2.2f, 1.35f, clampf(fabsf(horse.speed) / 16.0f, 0.0f, 1.0f));
-            float pivot_boost = (rein_back && fabsf(horse.speed) < 1.2f && fabsf(turn_input) > 0.05f) ? 1.55f : 1.0f;
-            horse.yaw = wrap_angle(horse.yaw + turn_input * base_turn * pivot_boost * world_dt);
+            float turn_rate = lerpf(2.2f, 1.35f, clampf(fabsf(horse.speed) / 16.0f, 0.0f, 1.0f));
+            horse.yaw = wrap_angle(horse.yaw + turn_input * turn_rate * world_dt);
 
+            float stick_fwd = -ly; /* > 0 forward, < 0 pull back to brake/hold */
             if (stick_fwd > 0.05f) {
                 horse.braking = lerpf(horse.braking, 0.0f, clampf(10.0f * world_dt, 0.0f, 1.0f));
                 horse.push_time += world_dt;
@@ -718,7 +717,8 @@ int main(void) {
                 float target_spd = stick_fwd * base_cap * warmup;
                 float accel_rate = sprinting ? 4.4f : 2.6f;
                 horse.speed = lerpf(horse.speed, target_spd, clampf(accel_rate * world_dt, 0.0f, 1.0f));
-            } else if (rein_back) {
+            } else if (stick_fwd < -0.05f) {
+                /* Active braking / pulling reins */
                 horse.braking = lerpf(horse.braking, 1.0f, clampf(9.0f * world_dt, 0.0f, 1.0f));
                 horse.push_time = fmaxf(0.0f, horse.push_time - 3.5f * world_dt);
                 if (horse.speed > 0.15f) {
@@ -727,6 +727,7 @@ int main(void) {
                     horse.speed = 0.0f;
                 }
             } else {
+                /* Neutral coasting deceleration */
                 horse.braking = lerpf(horse.braking, 0.0f, clampf(7.0f * world_dt, 0.0f, 1.0f));
                 horse.push_time = fmaxf(0.0f, horse.push_time - 2.0f * world_dt);
                 horse.speed = lerpf(horse.speed, 0.0f, clampf(3.2f * world_dt, 0.0f, 1.0f));
@@ -748,13 +749,11 @@ int main(void) {
             float brake_pitch = -horse.braking * clampf(horse.speed / 12.0f, 0.0f, 1.0f) * 0.14f;
             horse.pitch = lerpf(horse.pitch, slope_pitch + clampf(horse.speed / 30.0f, -0.05f, 0.14f) + brake_pitch,
                                 clampf(8.5f * world_dt, 0.0f, 1.0f));
-            horse.roll  = lerpf(horse.roll, -turn_input * clampf(fabsf(horse.speed) / 11.0f + (rein_back ? 0.35f : 0.0f), 0.0f, 1.0f) * 0.16f,
+            horse.roll  = lerpf(horse.roll, -turn_input * clampf(fabsf(horse.speed) / 11.0f, 0.0f, 1.0f) * 0.16f,
                                 clampf(8.5f * world_dt, 0.0f, 1.0f));
 
             if (fabsf(horse.speed) > 0.25f) {
                 horse.stride += (1.8f + fabsf(horse.speed) * (sprinting ? 1.45f : 1.05f)) * world_dt;
-            } else if (rein_back && fabsf(turn_input) > 0.05f) {
-                horse.stride += 3.2f * world_dt;
             }
 
             float horse_r = 0.85f;
@@ -883,6 +882,7 @@ int main(void) {
                     stride_phase = lerpf(stride_phase, 0.0f, clampf(10.0f * world_dt, 0.0f, 1.0f));
                 }
 
+                /* Hide & shoot stance: crouch low behind cover, peek out when aiming/shooting */
                 float crouch_pitch = (in_cover && !peeking_shot) ? 0.36f : 0.0f;
                 float crouch_drop  = (in_cover && !peeking_shot) ? -0.24f : 0.0f;
                 float lean = clampf(horiz_speed / 11.0f, 0.0f, 1.0f) * (sprinting ? 0.22f : 0.10f) + crouch_pitch;
@@ -1003,6 +1003,7 @@ int main(void) {
                 continue;
             }
 
+            /* Cover props block stray bullets when player isn't peeking out */
             int blocked_by_cover = 0;
             if (!peeking_shot) {
                 for (int p = 0; p < PROP_COUNT; p++) {
