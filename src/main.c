@@ -515,7 +515,6 @@ int main(void) {
 
         int aiming = (pad.Buttons & PSP_CTRL_LTRIGGER) != 0;
 
-        /* L1 + Circle toggles Dead Eye when meter allows */
         if (aiming && (pressed & PSP_CTRL_CIRCLE) && !ragdoll_mode) {
             if (dead_eye_active) {
                 dead_eye_active = 0;
@@ -528,7 +527,6 @@ int main(void) {
             }
         }
 
-        /* Exit Dead Eye automatically if player lets go of L1 or runs out of Dead Eye meter */
         if (dead_eye_active && (!aiming || dead_eye <= 0.5f || ragdoll_mode)) {
             dead_eye_active = 0;
             clear_marks();
@@ -541,38 +539,48 @@ int main(void) {
             dead_eye = clampf(dead_eye + 9.0f * dt, 0.0f, 100.0f);
         }
 
-        /* World dt slows down during Dead Eye */
         float world_dt = dead_eye_active ? (dt * 0.28f) : dt;
 
-        int locked_target = -1;
+        /* Manual aim via D-Pad + subtle soft aim assist toward targets inside front cone */
+        int manual_turn = ((pad.Buttons & PSP_CTRL_LEFT) != 0) || ((pad.Buttons & PSP_CTRL_RIGHT) != 0);
+        float aim_turn_speed = aiming ? 1.65f : 2.1f;
+        if (pad.Buttons & PSP_CTRL_LEFT)  cam_yaw = wrap_angle(cam_yaw - aim_turn_speed * dt);
+        if (pad.Buttons & PSP_CTRL_RIGHT) cam_yaw = wrap_angle(cam_yaw + aim_turn_speed * dt);
+
+        if (pad.Buttons & PSP_CTRL_UP)    cam_pitch = clampf(cam_pitch - 1.0f * dt, 0.08f, 0.56f);
+        if (pad.Buttons & PSP_CTRL_DOWN)  cam_pitch = clampf(cam_pitch + 1.0f * dt, 0.08f, 0.56f);
+
+        int assisted_target = -1;
         if (aiming) {
-            float best_d2 = 34.0f * 34.0f;
+            float best_score = 0.52f; /* Soft aim cone (~30 deg) */
             for (int i = 0; i < TARGET_COUNT; i++) {
+                if (g_targets[i].knocked) continue;
                 float dx = g_targets[i].x - px;
                 float dz = g_targets[i].z - pz;
                 float d2 = dx * dx + dz * dz;
-                if (d2 < best_d2) {
-                    best_d2 = d2;
-                    locked_target = i;
+                if (d2 < 0.04f || d2 > 34.0f * 34.0f) continue;
+
+                float to_target_yaw = atan2f(dx, dz);
+                float ang_diff = fabsf(wrap_angle(to_target_yaw - cam_yaw));
+                if (ang_diff < best_score) {
+                    best_score = ang_diff;
+                    assisted_target = i;
                 }
             }
-            if (locked_target >= 0) {
-                float dx = g_targets[locked_target].x - px;
-                float dz = g_targets[locked_target].z - pz;
+
+            if (assisted_target >= 0 && !manual_turn) {
+                float dx = g_targets[assisted_target].x - px;
+                float dz = g_targets[assisted_target].z - pz;
                 float desired_yaw = atan2f(dx, dz);
                 float diff = wrap_angle(desired_yaw - cam_yaw);
-                cam_yaw = wrap_angle(cam_yaw + diff * clampf(12.0f * dt, 0.0f, 1.0f));
-                if (!mounted && !ragdoll_mode) {
-                    yaw = cam_yaw;
-                }
+                float assist_rate = dead_eye_active ? 6.5f : 3.2f;
+                cam_yaw = wrap_angle(cam_yaw + diff * clampf(assist_rate * dt, 0.0f, 1.0f));
             }
-        } else {
-            if (pad.Buttons & PSP_CTRL_LEFT)  cam_yaw = wrap_angle(cam_yaw - 2.1f * dt);
-            if (pad.Buttons & PSP_CTRL_RIGHT) cam_yaw = wrap_angle(cam_yaw + 2.1f * dt);
-        }
 
-        if (pad.Buttons & PSP_CTRL_UP)    cam_pitch = clampf(cam_pitch - 1.2f * dt, 0.12f, 0.56f);
-        if (pad.Buttons & PSP_CTRL_DOWN)  cam_pitch = clampf(cam_pitch + 1.2f * dt, 0.12f, 0.56f);
+            if (!mounted && !ragdoll_mode) {
+                yaw = cam_yaw;
+            }
+        }
 
         int want_shoot = aiming && ((pad.Buttons & PSP_CTRL_RTRIGGER) != 0);
         int sprinting = (!aiming) && ((pad.Buttons & PSP_CTRL_RTRIGGER) != 0) && (stamina > 2.0f);
@@ -583,40 +591,38 @@ int main(void) {
             stamina = clampf(stamina + 16.0f * world_dt, 0.0f, 100.0f);
         }
 
-        /* Dead Eye marking + shooting */
+        /* Manual aim line with subtle magnetism when close to a target */
         if (want_shoot && fire_cooldown <= 0.0f && !ragdoll_mode) {
             float muzzle_x = px + sinf(cam_yaw) * 0.75f;
             float muzzle_y = py + 0.96f;
             float muzzle_z = pz + cosf(cam_yaw) * 0.75f;
-            float dx, dy, dz;
-            float spd = dead_eye_active ? 56.0f : 42.0f;
+            float spd = dead_eye_active ? 56.0f : 44.0f;
 
-            if (dead_eye_active && locked_target >= 0 && marked_count < MAX_MARKS && !g_targets[locked_target].knocked) {
-                if (!g_targets[locked_target].marked) {
-                    g_targets[locked_target].marked = 1;
-                    marked_count++;
+            float dir_x = sinf(cam_yaw);
+            float dir_y = -sinf(cam_pitch) * 0.65f + 0.03f;
+            float dir_z = cosf(cam_yaw);
+
+            if (assisted_target >= 0) {
+                float tx = g_targets[assisted_target].x;
+                float ty = g_targets[assisted_target].y + 0.85f;
+                float tz = g_targets[assisted_target].z;
+                float to_yaw = atan2f(tx - muzzle_x, tz - muzzle_z);
+                float yaw_err = fabsf(wrap_angle(to_yaw - cam_yaw));
+
+                if (yaw_err < 0.14f) {
+                    dir_x = tx - muzzle_x;
+                    dir_y = ty - muzzle_y;
+                    dir_z = tz - muzzle_z;
+                    if (dead_eye_active && marked_count < MAX_MARKS && !g_targets[assisted_target].marked) {
+                        g_targets[assisted_target].marked = 1;
+                        marked_count++;
+                    }
                 }
-                dx = g_targets[locked_target].x - muzzle_x;
-                dy = (g_targets[locked_target].y + 0.85f) - muzzle_y;
-                dz = g_targets[locked_target].z - muzzle_z;
-                fire_cooldown = 0.14f;
-                recoil_kick = 0.22f;
-            } else if (locked_target >= 0) {
-                dx = g_targets[locked_target].x - muzzle_x;
-                dy = (g_targets[locked_target].y + 0.85f) - muzzle_y;
-                dz = g_targets[locked_target].z - muzzle_z;
-                fire_cooldown = dead_eye_active ? 0.14f : 0.28f;
-                recoil_kick = 0.35f;
-            } else {
-                float aim_yaw = mounted ? horse.yaw : cam_yaw;
-                dx = sinf(aim_yaw);
-                dy = -sinf(cam_pitch) * 0.45f + 0.04f;
-                dz = cosf(aim_yaw);
-                fire_cooldown = dead_eye_active ? 0.14f : 0.28f;
-                recoil_kick = 0.35f;
             }
 
-            spawn_bullet(muzzle_x, muzzle_y, muzzle_z, dx, dy, dz, spd);
+            spawn_bullet(muzzle_x, muzzle_y, muzzle_z, dir_x, dir_y, dir_z, spd);
+            fire_cooldown = dead_eye_active ? 0.15f : 0.28f;
+            recoil_kick = dead_eye_active ? 0.22f : 0.35f;
         }
 
         float bound = (GRID_N * CELL_SIZE) * 0.46f;
@@ -1014,7 +1020,6 @@ int main(void) {
             round_reset_timer = 0.0f;
         }
 
-        /* Atmosphere: Dead Eye tint vs aiming vs elevation */
         float elev_t = clampf((py + 4.0f) / 10.0f, 0.0f, 1.0f);
         float tgt_r = dead_eye_active ? 196.0f : (aiming ? 158.0f : lerpf(184.0f, 198.0f, elev_t));
         float tgt_g = dead_eye_active ? 142.0f : (aiming ? 143.0f : lerpf(164.0f, 148.0f, elev_t));
