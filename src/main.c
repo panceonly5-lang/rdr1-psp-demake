@@ -19,7 +19,7 @@ PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
 #define VERTEX_COUNT ((GRID_N) * (GRID_N) * 6)
 #define PROP_COUNT 20
 #define TARGET_COUNT 6
-#define BULLET_COUNT 14
+#define BULLET_COUNT 16
 
 typedef struct {
     unsigned int color;
@@ -40,6 +40,7 @@ typedef struct {
     float yaw;
     float pitch, roll;
     float speed;
+    float push_time;
     float stride;
 } Mount;
 
@@ -55,6 +56,7 @@ typedef struct {
 typedef struct {
     int active;
     float x, y, z;
+    float prev_x, prev_y, prev_z;
     float vx, vy, vz;
     float life;
 } Projectile;
@@ -252,15 +254,20 @@ static void init_targets(int seed_offset) {
 static void spawn_bullet(float sx, float sy, float sz, float dx, float dy, float dz) {
     for (int i = 0; i < BULLET_COUNT; i++) {
         if (!g_bullets[i].active) {
-            float spd = 34.0f;
+            float spd = 42.0f;
+            float len = sqrtf(dx * dx + dy * dy + dz * dz);
+            if (len < 0.0001f) len = 1.0f;
             g_bullets[i].active = 1;
             g_bullets[i].x = sx;
             g_bullets[i].y = sy;
             g_bullets[i].z = sz;
-            g_bullets[i].vx = dx * spd;
-            g_bullets[i].vy = dy * spd;
-            g_bullets[i].vz = dz * spd;
-            g_bullets[i].life = 1.2f;
+            g_bullets[i].prev_x = sx;
+            g_bullets[i].prev_y = sy;
+            g_bullets[i].prev_z = sz;
+            g_bullets[i].vx = (dx / len) * spd;
+            g_bullets[i].vy = (dy / len) * spd;
+            g_bullets[i].vz = (dz / len) * spd;
+            g_bullets[i].life = 1.0f;
             return;
         }
     }
@@ -323,14 +330,34 @@ static void draw_box_entity(float px, float py, float pz,
     sceGumDrawArray(GU_TRIANGLES, GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D, 36, NULL, box);
 }
 
+static void draw_bullet_tracer(const Projectile *b) {
+    float dx = b->x - b->prev_x;
+    float dy = b->y - b->prev_y;
+    float dz = b->z - b->prev_z;
+    float len = sqrtf(dx * dx + dy * dy + dz * dz);
+    if (len < 0.05f) len = 0.05f;
+
+    float yaw = atan2f(dx, dz);
+    float horiz = sqrtf(dx * dx + dz * dz);
+    float pitch = -atan2f(dy, horiz);
+    float mid_x = (b->x + b->prev_x) * 0.5f;
+    float mid_y = (b->y + b->prev_y) * 0.5f;
+    float mid_z = (b->z + b->prev_z) * 0.5f;
+
+    draw_box_entity(mid_x, mid_y, mid_z,
+                    yaw, pitch, 0.0f,
+                    0.07f, 0.07f, clampf(len, 0.4f, 2.2f), 0xFF70EEFF);
+}
+
 static void draw_horse_mount(const Mount *m) {
     float fx = sinf(m->yaw);
     float fz = cosf(m->yaw);
     float rx = -cosf(m->yaw);
     float rz = sinf(m->yaw);
 
-    float bob = fabsf(sinf(m->stride)) * 0.09f;
-    float head_nod = cosf(m->stride) * 0.14f;
+    float spd_ratio = clampf(fabsf(m->speed) / 16.0f, 0.0f, 1.0f);
+    float bob = fabsf(sinf(m->stride)) * (0.04f + spd_ratio * 0.07f);
+    float head_nod = cosf(m->stride) * (0.06f + spd_ratio * 0.12f);
 
     draw_box_entity(m->x, m->y + 0.72f + bob, m->z,
                     m->yaw, m->pitch, m->roll,
@@ -339,11 +366,12 @@ static void draw_horse_mount(const Mount *m) {
     float head_x = m->x + fx * 0.88f;
     float head_z = m->z + fz * 0.88f;
     draw_box_entity(head_x, m->y + 1.05f + bob, head_z,
-                    m->yaw, m->pitch + 0.35f + head_nod, m->roll,
+                    m->yaw, m->pitch + 0.32f + head_nod, m->roll,
                     0.36f, 0.58f, 0.48f, 0xFF3A2213);
 
-    float swing1 = sinf(m->stride) * 0.38f;
-    float swing2 = -sinf(m->stride) * 0.38f;
+    float amp = 0.18f + spd_ratio * 0.26f;
+    float swing1 = sinf(m->stride) * amp;
+    float swing2 = -sinf(m->stride) * amp;
 
     draw_box_entity(m->x + rx * 0.26f + fx * 0.52f + fx * swing1,
                     m->y + 0.05f,
@@ -422,6 +450,7 @@ int main(void) {
     horse.z = 2.0f;
     horse.y = terrain_height(horse.x, horse.z);
     horse.vx = horse.vy = horse.vz = horse.speed = 0.0f;
+    horse.push_time = 0.0f;
     horse.yaw = 0.4f;
     horse.pitch = 0.0f;
     horse.roll = 0.0f;
@@ -430,7 +459,9 @@ int main(void) {
     int mounted = 0;
     float stamina = 100.0f;
     float fire_cooldown = 0.0f;
+    float recoil_kick = 0.0f;
     float round_reset_timer = 0.0f;
+    float ragdoll_recover_timer = 0.0f;
 
     float head_ox = 0.0f, head_oy = 1.18f, head_oz = 0.0f;
     float limb_ox = 0.0f, limb_oy = 0.45f, limb_oz = 0.0f;
@@ -458,6 +489,7 @@ int main(void) {
         if (dt > 0.05f) dt = 0.05f;
 
         if (fire_cooldown > 0.0f) fire_cooldown -= dt;
+        if (recoil_kick > 0.0f) recoil_kick = fmaxf(0.0f, recoil_kick - 6.0f * dt);
 
         SceCtrlData pad;
         sceCtrlReadBufferPositive(&pad, 1);
@@ -468,22 +500,22 @@ int main(void) {
         if (fabsf(ly) < 0.15f) ly = 0.0f;
 
         int aiming = (pad.Buttons & PSP_CTRL_LTRIGGER) != 0;
+        int locked_target = -1;
 
         if (aiming) {
-            int best_idx = -1;
-            float best_d2 = 30.0f * 30.0f;
+            float best_d2 = 32.0f * 32.0f;
             for (int i = 0; i < TARGET_COUNT; i++) {
                 float dx = g_targets[i].x - px;
                 float dz = g_targets[i].z - pz;
                 float d2 = dx * dx + dz * dz;
                 if (d2 < best_d2) {
                     best_d2 = d2;
-                    best_idx = i;
+                    locked_target = i;
                 }
             }
-            if (best_idx >= 0) {
-                float dx = g_targets[best_idx].x - px;
-                float dz = g_targets[best_idx].z - pz;
+            if (locked_target >= 0) {
+                float dx = g_targets[locked_target].x - px;
+                float dz = g_targets[locked_target].z - pz;
                 float desired_yaw = atan2f(dx, dz);
                 float diff = wrap_angle(desired_yaw - cam_yaw);
                 cam_yaw = wrap_angle(cam_yaw + diff * clampf(10.0f * dt, 0.0f, 1.0f));
@@ -511,12 +543,30 @@ int main(void) {
             stamina = clampf(stamina + 16.0f * dt, 0.0f, 100.0f);
         }
 
+        /* Cowboy aim + projectile toward locked target or camera aim */
         if (want_shoot && fire_cooldown <= 0.0f && !ragdoll_mode) {
-            float aim_yaw = mounted ? horse.yaw : cam_yaw;
-            float dx = sinf(aim_yaw);
-            float dz = cosf(aim_yaw);
-            spawn_bullet(px + dx * 0.7f, py + 0.95f, pz + dz * 0.7f, dx, 0.02f, dz);
-            fire_cooldown = 0.24f;
+            float muzzle_x = px + sinf(cam_yaw) * 0.75f;
+            float muzzle_y = py + 0.96f;
+            float muzzle_z = pz + cosf(cam_yaw) * 0.75f;
+            float dx, dy, dz;
+
+            if (locked_target >= 0) {
+                float tx = g_targets[locked_target].x;
+                float ty = g_targets[locked_target].y + 0.85f;
+                float tz = g_targets[locked_target].z;
+                dx = tx - muzzle_x;
+                dy = ty - muzzle_y;
+                dz = tz - muzzle_z;
+            } else {
+                float aim_yaw = mounted ? horse.yaw : cam_yaw;
+                dx = sinf(aim_yaw);
+                dy = -sinf(cam_pitch) * 0.45f + 0.04f;
+                dz = cosf(aim_yaw);
+            }
+
+            spawn_bullet(muzzle_x, muzzle_y, muzzle_z, dx, dy, dz);
+            fire_cooldown = 0.28f;
+            recoil_kick = 0.35f;
         }
 
         float bound = (GRID_N * CELL_SIZE) * 0.46f;
@@ -529,9 +579,9 @@ int main(void) {
                 px = clampf(horse.x + rx * 1.1f, -bound, bound);
                 pz = clampf(horse.z + rz * 1.1f, -bound, bound);
                 py = terrain_height(px, pz);
-                vx = horse.vx * 0.5f;
-                vz = horse.vz * 0.5f;
-                vy = 2.0f;
+                vx = horse.vx * 0.45f;
+                vz = horse.vz * 0.45f;
+                vy = 1.8f;
                 grounded = 0;
             } else if (!ragdoll_mode) {
                 float dx = horse.x - px;
@@ -545,40 +595,10 @@ int main(void) {
             }
         }
 
-        if (pressed & PSP_CTRL_CIRCLE) {
-            if (!ragdoll_mode) {
-                ragdoll_mode = 1;
-                if (mounted) {
-                    mounted = 0;
-                    float fx = sinf(horse.yaw);
-                    float fz = cosf(horse.yaw);
-                    float launch = fmaxf(fabsf(horse.speed) + 4.5f, 7.5f);
-                    vx = fx * launch;
-                    vz = fz * launch;
-                    vy = 5.2f;
-                } else {
-                    float fwd_x = sinf(cam_yaw);
-                    float fwd_z = cosf(cam_yaw);
-                    float impulse = sprinting ? 10.5f : 7.0f;
-                    vx += fwd_x * impulse;
-                    vz += fwd_z * impulse;
-                    vy += sprinting ? 5.6f : 4.4f;
-                }
-                spin_x = 8.2f;
-                spin_y = 4.6f;
-                spin_z = -6.4f;
-                grounded = 0;
-            } else {
-                ragdoll_mode = 0;
-                pitch = 0.0f;
-                roll = 0.0f;
-                spin_x = spin_y = spin_z = 0.0f;
-            }
-        }
-
         if (pressed & PSP_CTRL_TRIANGLE) {
             mounted = 0;
             ragdoll_mode = 0;
+            ragdoll_recover_timer = 0.0f;
             stamina = 100.0f;
             round_reset_timer = 0.0f;
             px = 0.0f;
@@ -590,6 +610,7 @@ int main(void) {
             horse.z = 2.0f;
             horse.y = terrain_height(horse.x, horse.z);
             horse.vx = horse.vy = horse.vz = horse.speed = 0.0f;
+            horse.push_time = 0.0f;
             horse.yaw = 0.4f;
             horse.pitch = horse.roll = 0.0f;
             cam_pitch = 0.26f;
@@ -598,14 +619,24 @@ int main(void) {
         }
 
         if (mounted) {
+            /* SotC/RDR-inspired gradual buildup: slow start -> cruise -> sprint surge */
             float turn_input = -lx;
-            horse.yaw = wrap_angle(horse.yaw + turn_input * 2.1f * dt);
+            float turn_rate = lerpf(2.2f, 1.35f, clampf(fabsf(horse.speed) / 16.0f, 0.0f, 1.0f));
+            horse.yaw = wrap_angle(horse.yaw + turn_input * turn_rate * dt);
 
             float throttle = -ly;
-            float max_spd = sprinting ? 16.5f : 10.5f;
-            float target_spd = throttle * max_spd;
-            float accel = (throttle != 0.0f) ? 8.5f : 6.0f;
-            horse.speed = lerpf(horse.speed, target_spd, clampf(accel * dt, 0.0f, 1.0f));
+            if (fabsf(throttle) > 0.05f) {
+                horse.push_time += dt;
+            } else {
+                horse.push_time = fmaxf(0.0f, horse.push_time - 2.0f * dt);
+            }
+
+            float warmup = clampf(horse.push_time / 1.35f, 0.22f, 1.0f);
+            float base_cap = sprinting ? 16.5f : 10.2f;
+            float target_spd = throttle * base_cap * warmup;
+
+            float accel_rate = (fabsf(throttle) > 0.05f) ? (sprinting ? 4.4f : 2.6f) : 4.2f;
+            horse.speed = lerpf(horse.speed, target_spd, clampf(accel_rate * dt, 0.0f, 1.0f));
 
             float hfx = sinf(horse.yaw);
             float hfz = cosf(horse.yaw);
@@ -619,13 +650,14 @@ int main(void) {
             float h_front = terrain_height(horse.x + hfx * 0.8f, horse.z + hfz * 0.8f);
             float h_back  = terrain_height(horse.x - hfx * 0.8f, horse.z - hfz * 0.8f);
             float slope_pitch = clampf(atan2f(h_front - h_back, 1.6f), -0.35f, 0.35f);
-            horse.pitch = lerpf(horse.pitch, slope_pitch + clampf(horse.speed / 28.0f, -0.12f, 0.14f), clampf(10.0f * dt, 0.0f, 1.0f));
-            horse.roll  = lerpf(horse.roll, -turn_input * clampf(fabsf(horse.speed) / 10.0f, 0.0f, 1.0f) * 0.16f, clampf(10.0f * dt, 0.0f, 1.0f));
+            horse.pitch = lerpf(horse.pitch, slope_pitch + clampf(horse.speed / 30.0f, -0.10f, 0.14f), clampf(8.5f * dt, 0.0f, 1.0f));
+            horse.roll  = lerpf(horse.roll, -turn_input * clampf(fabsf(horse.speed) / 11.0f, 0.0f, 1.0f) * 0.16f, clampf(8.5f * dt, 0.0f, 1.0f));
 
-            if (fabsf(horse.speed) > 0.3f) {
-                horse.stride += fabsf(horse.speed) * (sprinting ? 1.55f : 1.25f) * dt;
+            if (fabsf(horse.speed) > 0.25f) {
+                horse.stride += (1.8f + fabsf(horse.speed) * (sprinting ? 1.45f : 1.05f)) * dt;
             }
 
+            /* Mechanical ragdoll trigger: high-speed collision throws rider */
             float horse_r = 0.85f;
             for (int i = 0; i < PROP_COUNT; i++) {
                 float dx = horse.x - g_props[i].x;
@@ -639,19 +671,21 @@ int main(void) {
                     horse.z = clampf(g_props[i].z + nz * min_dist, -bound, bound);
 
                     float impact_spd = fabsf(horse.speed);
-                    horse.speed *= -0.35f;
-                    if (impact_spd > 7.5f) {
+                    horse.speed *= -0.25f;
+                    horse.push_time = 0.0f;
+                    if (impact_spd > 8.5f) {
                         mounted = 0;
                         ragdoll_mode = 1;
+                        ragdoll_recover_timer = 1.35f;
                         px = horse.x;
                         py = horse.y + 1.2f;
                         pz = horse.z;
-                        vx = nx * (impact_spd * 0.85f);
-                        vz = nz * (impact_spd * 0.85f);
-                        vy = 5.5f;
-                        spin_x = 9.0f;
-                        spin_y = 5.0f;
-                        spin_z = -7.0f;
+                        vx = nx * (impact_spd * 0.75f);
+                        vz = nz * (impact_spd * 0.75f);
+                        vy = 5.0f;
+                        spin_x = 8.5f;
+                        spin_y = 4.2f;
+                        spin_z = -6.5f;
                         break;
                     }
                 }
@@ -659,7 +693,7 @@ int main(void) {
 
             if (mounted) {
                 px = horse.x;
-                py = horse.y + 1.18f + fabsf(sinf(horse.stride)) * 0.09f;
+                py = horse.y + 1.18f + fabsf(sinf(horse.stride)) * 0.08f;
                 pz = horse.z;
                 vx = horse.vx;
                 vz = horse.vz;
@@ -682,9 +716,10 @@ int main(void) {
                 horse.x = clampf(horse.x + sinf(horse.yaw) * horse.speed * dt, -bound, bound);
                 horse.z = clampf(horse.z + cosf(horse.yaw) * horse.speed * dt, -bound, bound);
                 horse.y = terrain_height(horse.x, horse.z);
-                horse.stride += fabsf(horse.speed) * 1.2f * dt;
+                horse.stride += fabsf(horse.speed) * 1.15f * dt;
             } else {
                 horse.speed = 0.0f;
+                horse.push_time = 0.0f;
             }
 
             float horiz_speed = sqrtf(vx * vx + vz * vz);
@@ -706,19 +741,20 @@ int main(void) {
                     wish_z /= len;
                 }
 
-                float speed = sprinting ? 10.8f : 6.4f;
-                vx = lerpf(vx, wish_x * speed, clampf(9.0f * dt, 0.0f, 1.0f));
-                vz = lerpf(vz, wish_z * speed, clampf(9.0f * dt, 0.0f, 1.0f));
+                float speed = sprinting ? 10.5f : 6.2f;
+                vx = lerpf(vx, wish_x * speed, clampf(8.5f * dt, 0.0f, 1.0f));
+                vz = lerpf(vz, wish_z * speed, clampf(8.5f * dt, 0.0f, 1.0f));
 
                 if (!aiming && len > 0.05f) {
                     yaw = atan2f(wish_x, wish_z);
                 }
 
                 if ((pressed & PSP_CTRL_CROSS) && grounded) {
-                    vy = 7.0f;
+                    vy = 6.8f;
                     grounded = 0;
                 }
 
+                float pre_vy = vy;
                 vy -= 18.5f * dt;
                 px += vx * dt;
                 py += vy * dt;
@@ -727,7 +763,16 @@ int main(void) {
                 float ground_y = terrain_height(px, pz);
                 if (py <= ground_y) {
                     py = ground_y;
-                    vy = 0.0f;
+                    /* Mechanical ragdoll on heavy fall impact */
+                    if (!grounded && pre_vy < -12.5f) {
+                        ragdoll_mode = 1;
+                        ragdoll_recover_timer = 1.25f;
+                        vy = -pre_vy * 0.32f;
+                        spin_x = 7.5f;
+                        spin_z = -5.5f;
+                    } else {
+                        vy = 0.0f;
+                    }
                     grounded = 1;
                 }
 
@@ -737,7 +782,7 @@ int main(void) {
                     stride_phase = lerpf(stride_phase, 0.0f, clampf(10.0f * dt, 0.0f, 1.0f));
                 }
 
-                float lean = clampf(horiz_speed / 11.0f, 0.0f, 1.0f) * (sprinting ? 0.24f : 0.11f);
+                float lean = clampf(horiz_speed / 11.0f, 0.0f, 1.0f) * (sprinting ? 0.22f : 0.10f);
                 pitch = lerpf(pitch, lean, clampf(12.0f * dt, 0.0f, 1.0f));
                 roll = lerpf(roll, 0.0f, clampf(12.0f * dt, 0.0f, 1.0f));
 
@@ -764,11 +809,11 @@ int main(void) {
                     py = ground_y;
                     if (fabsf(vy) > 1.5f) {
                         float hard_fall = (fabsf(pre_vy) > 9.5f) ? 1.25f : 1.0f;
-                        vy = -vy * 0.40f * hard_fall;
-                        vx *= 0.74f;
-                        vz *= 0.74f;
-                        spin_x *= 0.72f * hard_fall;
-                        spin_z *= 0.72f * hard_fall;
+                        vy = -vy * 0.36f * hard_fall;
+                        vx *= 0.72f;
+                        vz *= 0.72f;
+                        spin_x *= 0.70f * hard_fall;
+                        spin_z *= 0.70f * hard_fall;
                     } else {
                         vy = 0.0f;
                         vx *= powf(0.14f, dt);
@@ -776,6 +821,17 @@ int main(void) {
                         spin_x *= powf(0.10f, dt);
                         spin_z *= powf(0.10f, dt);
                     }
+                }
+
+                if (ragdoll_recover_timer > 0.0f) {
+                    ragdoll_recover_timer -= dt;
+                }
+                if (ragdoll_recover_timer <= 0.0f && sqrtf(vx * vx + vz * vz) < 1.2f && py <= ground_y + 0.05f) {
+                    ragdoll_mode = 0;
+                    pitch = 0.0f;
+                    roll = 0.0f;
+                    spin_x = spin_z = 0.0f;
+                    grounded = 1;
                 }
 
                 float th_x = -vx * 0.09f + sinf(pitch) * 0.35f;
@@ -805,11 +861,11 @@ int main(void) {
                     px = g_props[i].x + nx * min_dist;
                     pz = g_props[i].z + nz * min_dist;
                     if (ragdoll_mode) {
-                        vx = nx * 6.0f;
-                        vz = nz * 6.0f;
-                        vy = fmaxf(vy, 3.8f);
-                        spin_x += 5.0f;
-                        spin_z -= 5.0f;
+                        vx = nx * 5.5f;
+                        vz = nz * 5.5f;
+                        vy = fmaxf(vy, 3.5f);
+                        spin_x += 4.5f;
+                        spin_z -= 4.5f;
                     }
                 }
             }
@@ -818,8 +874,14 @@ int main(void) {
             pz = clampf(pz, -bound, bound);
         }
 
+        /* Ballistic arc + tracer hit detection */
         for (int i = 0; i < BULLET_COUNT; i++) {
             if (!g_bullets[i].active) continue;
+            g_bullets[i].prev_x = g_bullets[i].x;
+            g_bullets[i].prev_y = g_bullets[i].y;
+            g_bullets[i].prev_z = g_bullets[i].z;
+
+            g_bullets[i].vy -= 9.8f * dt;
             g_bullets[i].x += g_bullets[i].vx * dt;
             g_bullets[i].y += g_bullets[i].vy * dt;
             g_bullets[i].z += g_bullets[i].vz * dt;
@@ -916,12 +978,12 @@ int main(void) {
         fog_far = lerpf(fog_far, tgt_far, fog_smooth);
         unsigned int sky_col = make_abgr(fog_r, fog_g, fog_b);
 
-        float dist_target = aiming ? 6.0f : (mounted ? 9.2f : 7.6f);
-        cam_dist = lerpf(cam_dist, dist_target, clampf(6.5f * dt, 0.0f, 1.0f));
+        float dist_target = (aiming ? 6.0f : (mounted ? 9.2f : 7.6f)) + recoil_kick * 0.45f;
+        cam_dist = lerpf(cam_dist, dist_target, clampf(7.5f * dt, 0.0f, 1.0f));
 
         float cam_smooth = clampf(7.5f * dt, 0.0f, 1.0f);
         cam_look_x = lerpf(cam_look_x, px, cam_smooth);
-        cam_look_y = lerpf(cam_look_y, py + (ragdoll_mode ? 0.55f : 1.25f), cam_smooth);
+        cam_look_y = lerpf(cam_look_y, py + (ragdoll_mode ? 0.55f : 1.25f) + recoil_kick * 0.14f, cam_smooth);
         cam_look_z = lerpf(cam_look_z, pz, cam_smooth);
 
         float horiz_dist = cosf(cam_pitch) * cam_dist;
@@ -973,9 +1035,7 @@ int main(void) {
 
         for (int i = 0; i < BULLET_COUNT; i++) {
             if (g_bullets[i].active) {
-                draw_box_entity(g_bullets[i].x, g_bullets[i].y, g_bullets[i].z,
-                                cam_yaw, 0.0f, 0.0f,
-                                0.14f, 0.14f, 0.45f, 0xFF50D8FF);
+                draw_bullet_tracer(&g_bullets[i]);
             }
         }
 
