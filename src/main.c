@@ -17,14 +17,24 @@ PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
 #define GRID_N 48
 #define CELL_SIZE 1.2f
 #define VERTEX_COUNT ((GRID_N) * (GRID_N) * 6)
+#define ROCK_COUNT 8
 
 typedef struct {
     unsigned int color;
     float x, y, z;
 } TerrainVertex;
 
+typedef struct {
+    float x, y, z;
+    float radius;
+    float sx, sy, sz;
+    float yaw;
+    unsigned int color;
+} RockProp;
+
 static unsigned int __attribute__((aligned(16))) g_list[262144];
 static TerrainVertex __attribute__((aligned(16))) g_terrain[VERTEX_COUNT];
+static RockProp g_rocks[ROCK_COUNT];
 
 static int g_running = 1;
 
@@ -65,7 +75,6 @@ static float terrain_height(float x, float z) {
 }
 
 static unsigned int height_to_color(float h) {
-    /* Warm dusty earth -> dry rock/sand -> lighter high ridge */
     float t = clampf((h + 5.0f) / 11.0f, 0.0f, 1.0f);
     int r = (int)lerpf(118.0f, 198.0f, t);
     int g = (int)lerpf(82.0f,  156.0f, t);
@@ -94,12 +103,10 @@ static void build_terrain_mesh(void) {
             unsigned int c01 = height_to_color(y01);
             unsigned int c11 = height_to_color(y11);
 
-            /* Triangle 1: (x0,z0) -> (x0,z1) -> (x1,z0) */
             g_terrain[idx++] = (TerrainVertex){ c00, x0, y00, z0 };
             g_terrain[idx++] = (TerrainVertex){ c01, x0, y01, z1 };
             g_terrain[idx++] = (TerrainVertex){ c10, x1, y10, z0 };
 
-            /* Triangle 2: (x1,z0) -> (x0,z1) -> (x1,z1) */
             g_terrain[idx++] = (TerrainVertex){ c10, x1, y10, z0 };
             g_terrain[idx++] = (TerrainVertex){ c01, x0, y01, z1 };
             g_terrain[idx++] = (TerrainVertex){ c11, x1, y11, z1 };
@@ -107,6 +114,38 @@ static void build_terrain_mesh(void) {
     }
 
     sceKernelDcacheWritebackInvalidateRange(g_terrain, sizeof(g_terrain));
+}
+
+static void init_rocks(void) {
+    float coords[ROCK_COUNT][5] = {
+        {  6.5f,  5.0f, 1.8f, 1.5f, 1.4f },
+        { -8.0f,  7.5f, 2.4f, 2.0f, 2.2f },
+        {  9.0f, -7.0f, 1.5f, 1.2f, 1.6f },
+        { -6.0f, -9.5f, 2.1f, 2.6f, 1.8f },
+        { 14.0f,  2.0f, 2.6f, 2.2f, 2.4f },
+        {-13.5f, -2.5f, 1.7f, 1.4f, 1.5f },
+        {  1.5f, 14.5f, 2.2f, 1.8f, 2.0f },
+        { -2.0f,-14.0f, 1.9f, 1.6f, 1.7f }
+    };
+
+    for (int i = 0; i < ROCK_COUNT; i++) {
+        float rx = coords[i][0];
+        float rz = coords[i][1];
+        float sx = coords[i][2];
+        float sy = coords[i][3];
+        float sz = coords[i][4];
+        float gy = terrain_height(rx, rz);
+
+        g_rocks[i].x = rx;
+        g_rocks[i].y = gy - 0.25f;
+        g_rocks[i].z = rz;
+        g_rocks[i].sx = sx;
+        g_rocks[i].sy = sy;
+        g_rocks[i].sz = sz;
+        g_rocks[i].radius = ((sx + sz) * 0.25f) + 0.35f;
+        g_rocks[i].yaw = i * 0.75f;
+        g_rocks[i].color = (i % 2 == 0) ? 0xFF5A524A : 0xFF6B6056;
+    }
 }
 
 static void draw_box_entity(float px, float py, float pz,
@@ -122,19 +161,18 @@ static void draw_box_entity(float px, float py, float pz,
     static int inited = 0;
 
     if (!inited) {
-        /* Unit cube centered at (0, 0.5, 0) in local space so y=0 is bottom */
         float hx = 0.5f, hz = 0.5f;
         float p[8][3] = {
             {-hx, 0.0f, -hz}, { hx, 0.0f, -hz}, { hx, 1.0f, -hz}, {-hx, 1.0f, -hz},
             {-hx, 0.0f,  hz}, { hx, 0.0f,  hz}, { hx, 1.0f,  hz}, {-hx, 1.0f,  hz}
         };
         int quads[6][4] = {
-            {0, 3, 2, 1}, /* back (-Z) */
-            {4, 5, 6, 7}, /* front (+Z) */
-            {0, 4, 7, 3}, /* left (-X) */
-            {1, 2, 6, 5}, /* right (+X) */
-            {3, 7, 6, 2}, /* top (+Y) */
-            {0, 1, 5, 4}  /* bottom (-Y) */
+            {0, 3, 2, 1},
+            {4, 5, 6, 7},
+            {0, 4, 7, 3},
+            {1, 2, 6, 5},
+            {3, 7, 6, 2},
+            {0, 1, 5, 4}
         };
         int k = 0;
         for (int f = 0; f < 6; f++) {
@@ -187,7 +225,6 @@ static void init_gu(void) {
     sceGuEnable(GU_CULL_FACE);
     sceGuShadeModel(GU_SMOOTH);
 
-    /* Dusty horizon fog */
     sceGuEnable(GU_FOG);
     sceGuFog(12.0f, 38.0f, 0xFF8CA4B8);
 
@@ -202,11 +239,11 @@ int main(void) {
     setup_callbacks();
     init_gu();
     build_terrain_mesh();
+    init_rocks();
 
     sceCtrlSetSamplingCycle(0);
     sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG);
 
-    /* Player / Ragdoll state */
     float px = 0.0f;
     float py = terrain_height(0.0f, 0.0f);
     float pz = 0.0f;
@@ -220,7 +257,6 @@ int main(void) {
     int grounded = 1;
     unsigned int prev_buttons = 0;
 
-    /* Damped camera state */
     float cam_yaw = 0.0f;
     float cam_pitch = 0.28f;
     float cam_dist = 7.5f;
@@ -243,7 +279,6 @@ int main(void) {
         if (fabsf(lx) < 0.15f) lx = 0.0f;
         if (fabsf(ly) < 0.15f) ly = 0.0f;
 
-        /* Camera look via D-Pad */
         if (pad.Buttons & PSP_CTRL_LEFT)  cam_yaw -= 2.0f * dt;
         if (pad.Buttons & PSP_CTRL_RIGHT) cam_yaw += 2.0f * dt;
         if (pad.Buttons & PSP_CTRL_UP)    cam_pitch = clampf(cam_pitch - 1.4f * dt, -0.25f, 0.85f);
@@ -252,7 +287,6 @@ int main(void) {
         unsigned int pressed = pad.Buttons & ~prev_buttons;
         prev_buttons = pad.Buttons;
 
-        /* Circle: toggle / trigger ragdoll tumble with momentum */
         if (pressed & PSP_CTRL_CIRCLE) {
             ragdoll_mode = !ragdoll_mode;
             if (ragdoll_mode) {
@@ -272,7 +306,6 @@ int main(void) {
             }
         }
 
-        /* Triangle: quick reset position */
         if (pressed & PSP_CTRL_TRIANGLE) {
             px = 0.0f;
             pz = 0.0f;
@@ -284,11 +317,11 @@ int main(void) {
         }
 
         if (!ragdoll_mode) {
-            /* Standard movement relative to camera yaw */
+            /* Forward is +cam_yaw; screen-right is -cos(cam_yaw), +sin(cam_yaw) */
             float fwd_x = sinf(cam_yaw);
             float fwd_z = cosf(cam_yaw);
-            float right_x = cosf(cam_yaw);
-            float right_z = -sinf(cam_yaw);
+            float right_x = -cosf(cam_yaw);
+            float right_z = sinf(cam_yaw);
 
             float move_fwd = -ly;
             float move_right = lx;
@@ -306,11 +339,9 @@ int main(void) {
             vz = lerpf(vz, wish_z * speed, clampf(10.0f * dt, 0.0f, 1.0f));
 
             if (len > 0.05f) {
-                float target_yaw = atan2f(wish_x, wish_z);
-                yaw = target_yaw;
+                yaw = atan2f(wish_x, wish_z);
             }
 
-            /* Cross: jump */
             if ((pressed & PSP_CTRL_CROSS) && grounded) {
                 vy = 6.8f;
                 grounded = 0;
@@ -331,7 +362,6 @@ int main(void) {
             pitch = lerpf(pitch, 0.0f, clampf(12.0f * dt, 0.0f, 1.0f));
             roll = lerpf(roll, 0.0f, clampf(12.0f * dt, 0.0f, 1.0f));
         } else {
-            /* Pseudo-ragdoll / tumble physics */
             vy -= 18.0f * dt;
             px += vx * dt;
             py += vy * dt;
@@ -352,7 +382,6 @@ int main(void) {
                     spin_y *= 0.70f;
                     spin_z *= 0.70f;
                 } else {
-                    /* Slide & settle on ground */
                     vy = 0.0f;
                     vx *= powf(0.12f, dt);
                     vz *= powf(0.12f, dt);
@@ -363,23 +392,48 @@ int main(void) {
             }
         }
 
-        /* Keep inside terrain bounds */
+        /* Simple rock circle collision + bounce impulse when tumbling */
+        float body_r = 0.45f;
+        for (int i = 0; i < ROCK_COUNT; i++) {
+            float dx = px - g_rocks[i].x;
+            float dz = pz - g_rocks[i].z;
+            float dist = sqrtf(dx * dx + dz * dz);
+            float min_dist = body_r + g_rocks[i].radius;
+            if (dist < min_dist && py < g_rocks[i].y + g_rocks[i].sy) {
+                float nx = (dist > 0.0001f) ? (dx / dist) : 1.0f;
+                float nz = (dist > 0.0001f) ? (dz / dist) : 0.0f;
+                px = g_rocks[i].x + nx * min_dist;
+                pz = g_rocks[i].z + nz * min_dist;
+                if (ragdoll_mode) {
+                    vx = nx * 5.0f;
+                    vz = nz * 5.0f;
+                    vy = fmaxf(vy, 3.2f);
+                    spin_x += 4.5f;
+                    spin_z -= 4.5f;
+                }
+            }
+        }
+
         float bound = (GRID_N * CELL_SIZE) * 0.45f;
         px = clampf(px, -bound, bound);
         pz = clampf(pz, -bound, bound);
 
-        /* Damped camera follow */
         float cam_smooth = clampf(7.5f * dt, 0.0f, 1.0f);
         cam_look_x = lerpf(cam_look_x, px, cam_smooth);
-        cam_look_y = lerpf(cam_look_y, py + (ragdoll_mode ? 0.4f : 1.2f), cam_smooth);
+        cam_look_y = lerpf(cam_look_y, py + (ragdoll_mode ? 0.55f : 1.2f), cam_smooth);
         cam_look_z = lerpf(cam_look_z, pz, cam_smooth);
 
         float horiz_dist = cosf(cam_pitch) * cam_dist;
         float eye_x = cam_look_x - sinf(cam_yaw) * horiz_dist;
-        float eye_y = cam_look_y + sinf(cam_pitch) * cam_dist;
         float eye_z = cam_look_z - cosf(cam_yaw) * horiz_dist;
+        float eye_y = cam_look_y + sinf(cam_pitch) * cam_dist;
 
-        /* Render frame */
+        /* Prevent camera eye from clipping beneath terrain slopes */
+        float eye_ground = terrain_height(eye_x, eye_z) + 0.9f;
+        if (eye_y < eye_ground) {
+            eye_y = eye_ground;
+        }
+
         sceGuStart(GU_DIRECT, g_list);
         sceGuClearColor(0xFF8CA4B8);
         sceGuClearDepth(0);
@@ -396,13 +450,18 @@ int main(void) {
         ScePspFVector3 up = { 0.0f, 1.0f, 0.0f };
         sceGumLookAt(&eye, &center, &up);
 
-        /* Terrain */
         sceGumMatrixMode(GU_MODEL);
         sceGumLoadIdentity();
         sceGumDrawArray(GU_TRIANGLES, GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D,
                         VERTEX_COUNT, NULL, g_terrain);
 
-        /* Player / Ragdoll body + nose marker */
+        for (int i = 0; i < ROCK_COUNT; i++) {
+            draw_box_entity(g_rocks[i].x, g_rocks[i].y, g_rocks[i].z,
+                            g_rocks[i].yaw, 0.0f, 0.0f,
+                            g_rocks[i].sx, g_rocks[i].sy, g_rocks[i].sz,
+                            g_rocks[i].color);
+        }
+
         unsigned int body_col = ragdoll_mode ? 0xFF3A48C8 : 0xFF2B2A29;
         draw_box_entity(px, py, pz, yaw, pitch, roll, 0.65f, 1.35f, 0.45f, body_col);
         draw_box_entity(px + sinf(yaw) * 0.35f, py + 0.75f, pz + cosf(yaw) * 0.35f,
