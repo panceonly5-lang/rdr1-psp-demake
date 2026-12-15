@@ -18,6 +18,8 @@ PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
 #define CELL_SIZE 1.4f
 #define VERTEX_COUNT ((GRID_N) * (GRID_N) * 6)
 #define PROP_COUNT 14
+#define TARGET_COUNT 5
+#define BULLET_COUNT 12
 
 typedef struct {
     unsigned int color;
@@ -40,9 +42,27 @@ typedef struct {
     float stride;
 } Mount;
 
+typedef struct {
+    float x, y, z;
+    float vx, vy, vz;
+    float pitch, roll;
+    float spin_x, spin_z;
+    int knocked;
+    float hit_flash;
+} TargetDummy;
+
+typedef struct {
+    int active;
+    float x, y, z;
+    float vx, vy, vz;
+    float life;
+} Projectile;
+
 static unsigned int __attribute__((aligned(16))) g_list[262144];
 static TerrainVertex __attribute__((aligned(16))) g_terrain[VERTEX_COUNT];
 static WorldProp g_props[PROP_COUNT];
+static TargetDummy g_targets[TARGET_COUNT];
+static Projectile g_bullets[BULLET_COUNT];
 
 static int g_running = 1;
 
@@ -179,6 +199,48 @@ static void init_props(void) {
     }
 }
 
+static void init_targets(void) {
+    float coords[TARGET_COUNT][2] = {
+        {  5.5f,  9.5f },
+        { -9.0f,  3.5f },
+        { 12.0f, -4.0f },
+        { -5.0f,-12.5f },
+        { 17.5f,  9.0f }
+    };
+
+    for (int i = 0; i < TARGET_COUNT; i++) {
+        g_targets[i].x = coords[i][0];
+        g_targets[i].z = coords[i][1];
+        g_targets[i].y = terrain_height(g_targets[i].x, g_targets[i].z);
+        g_targets[i].vx = 0.0f;
+        g_targets[i].vy = 0.0f;
+        g_targets[i].vz = 0.0f;
+        g_targets[i].pitch = 0.0f;
+        g_targets[i].roll = 0.0f;
+        g_targets[i].spin_x = 0.0f;
+        g_targets[i].spin_z = 0.0f;
+        g_targets[i].knocked = 0;
+        g_targets[i].hit_flash = 0.0f;
+    }
+}
+
+static void spawn_bullet(float sx, float sy, float sz, float dx, float dy, float dz) {
+    for (int i = 0; i < BULLET_COUNT; i++) {
+        if (!g_bullets[i].active) {
+            float spd = 34.0f;
+            g_bullets[i].active = 1;
+            g_bullets[i].x = sx;
+            g_bullets[i].y = sy;
+            g_bullets[i].z = sz;
+            g_bullets[i].vx = dx * spd;
+            g_bullets[i].vy = dy * spd;
+            g_bullets[i].vz = dz * spd;
+            g_bullets[i].life = 1.2f;
+            return;
+        }
+    }
+}
+
 static void draw_box_entity(float px, float py, float pz,
                             float yaw, float pitch, float roll,
                             float sx, float sy, float sz,
@@ -244,23 +306,19 @@ static void draw_horse_mount(const Mount *m) {
 
     float bob = fabsf(sinf(m->stride)) * 0.08f;
 
-    /* Main horse torso */
     draw_box_entity(m->x, m->y + 0.72f + bob, m->z,
                     m->yaw, 0.0f, 0.0f,
                     0.78f, 0.62f, 1.55f, 0xFF4A2E1B);
 
-    /* Neck & head */
     float head_x = m->x + fx * 0.88f;
     float head_z = m->z + fz * 0.88f;
     draw_box_entity(head_x, m->y + 1.05f + bob, head_z,
                     m->yaw, 0.35f, 0.0f,
                     0.36f, 0.58f, 0.48f, 0xFF3A2213);
 
-    /* 4 animated legs (front/back pairs) */
     float swing1 = sinf(m->stride) * 0.35f;
     float swing2 = -sinf(m->stride) * 0.35f;
 
-    /* Front-left & back-right */
     draw_box_entity(m->x + rx * 0.26f + fx * 0.52f + fx * swing1,
                     m->y + 0.05f,
                     m->z + rz * 0.26f + fz * 0.52f + fz * swing1,
@@ -272,7 +330,6 @@ static void draw_horse_mount(const Mount *m) {
                     m->yaw, swing1 * 0.7f, 0.0f,
                     0.18f, 0.72f, 0.18f, 0xFF2B180D);
 
-    /* Front-right & back-left */
     draw_box_entity(m->x - rx * 0.26f + fx * 0.52f + fx * swing2,
                     m->y + 0.05f,
                     m->z - rz * 0.26f + fz * 0.52f + fz * swing2,
@@ -320,6 +377,7 @@ int main(void) {
     init_gu();
     build_terrain_mesh();
     init_props();
+    init_targets();
 
     sceCtrlSetSamplingCycle(0);
     sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG);
@@ -337,14 +395,14 @@ int main(void) {
     horse.x = 4.5f;
     horse.z = 2.0f;
     horse.y = terrain_height(horse.x, horse.z);
-    horse.vx = 0.0f;
-    horse.vy = 0.0f;
-    horse.vz = 0.0f;
+    horse.vx = horse.vy = horse.vz = horse.speed = 0.0f;
     horse.yaw = 0.4f;
-    horse.speed = 0.0f;
     horse.stride = 0.0f;
 
     int mounted = 0;
+    float stamina = 100.0f;
+    float fire_cooldown = 0.0f;
+
     float head_ox = 0.0f, head_oy = 1.18f, head_oz = 0.0f;
     float limb_ox = 0.0f, limb_oy = 0.45f, limb_oz = 0.0f;
 
@@ -367,6 +425,8 @@ int main(void) {
         if (dt <= 0.0f) dt = 1.0f / 60.0f;
         if (dt > 0.05f) dt = 0.05f;
 
+        if (fire_cooldown > 0.0f) fire_cooldown -= dt;
+
         SceCtrlData pad;
         sceCtrlReadBufferPositive(&pad, 1);
 
@@ -375,15 +435,59 @@ int main(void) {
         if (fabsf(lx) < 0.15f) lx = 0.0f;
         if (fabsf(ly) < 0.15f) ly = 0.0f;
 
-        if (pad.Buttons & PSP_CTRL_LEFT)  cam_yaw -= 2.1f * dt;
-        if (pad.Buttons & PSP_CTRL_RIGHT) cam_yaw += 2.1f * dt;
+        int aiming = (pad.Buttons & PSP_CTRL_LTRIGGER) != 0;
+
+        /* Lock-on assist toward nearest target when holding L1 */
+        if (aiming) {
+            int best_idx = -1;
+            float best_d2 = 28.0f * 28.0f;
+            for (int i = 0; i < TARGET_COUNT; i++) {
+                float dx = g_targets[i].x - px;
+                float dz = g_targets[i].z - pz;
+                float d2 = dx * dx + dz * dz;
+                if (d2 < best_d2) {
+                    best_d2 = d2;
+                    best_idx = i;
+                }
+            }
+            if (best_idx >= 0) {
+                float dx = g_targets[best_idx].x - px;
+                float dz = g_targets[best_idx].z - pz;
+                float desired_yaw = atan2f(dx, dz);
+                float diff = wrap_angle(desired_yaw - cam_yaw);
+                cam_yaw = wrap_angle(cam_yaw + diff * clampf(10.0f * dt, 0.0f, 1.0f));
+                if (!mounted && !ragdoll_mode) {
+                    yaw = cam_yaw;
+                }
+            }
+        } else {
+            if (pad.Buttons & PSP_CTRL_LEFT)  cam_yaw = wrap_angle(cam_yaw - 2.1f * dt);
+            if (pad.Buttons & PSP_CTRL_RIGHT) cam_yaw = wrap_angle(cam_yaw + 2.1f * dt);
+        }
+
         if (pad.Buttons & PSP_CTRL_UP)    cam_pitch = clampf(cam_pitch - 1.2f * dt, 0.12f, 0.56f);
         if (pad.Buttons & PSP_CTRL_DOWN)  cam_pitch = clampf(cam_pitch + 1.2f * dt, 0.12f, 0.56f);
 
         unsigned int pressed = pad.Buttons & ~prev_buttons;
         prev_buttons = pad.Buttons;
 
-        int sprinting = (pad.Buttons & PSP_CTRL_RTRIGGER) != 0;
+        /* R1 acts as shoot when aiming with L1; otherwise sprint/gallop */
+        int want_shoot = aiming && ((pad.Buttons & PSP_CTRL_RTRIGGER) != 0);
+        int sprinting = (!aiming) && ((pad.Buttons & PSP_CTRL_RTRIGGER) != 0) && (stamina > 2.0f);
+
+        if (sprinting) {
+            stamina = clampf(stamina - 24.0f * dt, 0.0f, 100.0f);
+        } else {
+            stamina = clampf(stamina + 16.0f * dt, 0.0f, 100.0f);
+        }
+
+        if (want_shoot && fire_cooldown <= 0.0f && !ragdoll_mode) {
+            float aim_yaw = mounted ? horse.yaw : cam_yaw;
+            float dx = sinf(aim_yaw);
+            float dz = cosf(aim_yaw);
+            spawn_bullet(px + dx * 0.7f, py + 0.95f, pz + dz * 0.7f, dx, 0.02f, dz);
+            fire_cooldown = 0.24f;
+        }
 
         /* Square: mount / dismount horse */
         if (pressed & PSP_CTRL_SQUARE) {
@@ -442,10 +546,11 @@ int main(void) {
             }
         }
 
-        /* Triangle: reset */
+        /* Triangle: reset player, horse & targets */
         if (pressed & PSP_CTRL_TRIANGLE) {
             mounted = 0;
             ragdoll_mode = 0;
+            stamina = 100.0f;
             px = 0.0f;
             pz = 0.0f;
             py = terrain_height(px, pz);
@@ -458,12 +563,12 @@ int main(void) {
             horse.yaw = 0.4f;
             cam_pitch = 0.26f;
             grounded = 1;
+            init_targets();
         }
 
         float bound = (GRID_N * CELL_SIZE) * 0.46f;
 
         if (mounted) {
-            /* Momentum-based horse movement */
             float turn_input = -lx;
             horse.yaw = wrap_angle(horse.yaw + turn_input * 2.1f * dt);
 
@@ -486,7 +591,6 @@ int main(void) {
                 horse.stride += fabsf(horse.speed) * 1.35f * dt;
             }
 
-            /* Horse prop collision: high speed ejects rider into ragdoll */
             float horse_r = 0.85f;
             for (int i = 0; i < PROP_COUNT; i++) {
                 float dx = horse.x - g_props[i].x;
@@ -569,7 +673,7 @@ int main(void) {
                 vx = lerpf(vx, wish_x * speed, clampf(9.0f * dt, 0.0f, 1.0f));
                 vz = lerpf(vz, wish_z * speed, clampf(9.0f * dt, 0.0f, 1.0f));
 
-                if (len > 0.05f) {
+                if (!aiming && len > 0.05f) {
                     yaw = atan2f(wish_x, wish_z);
                 }
 
@@ -609,31 +713,30 @@ int main(void) {
                 limb_oy = lerpf(limb_oy, 0.35f + bob * 0.5f, clampf(14.0f * dt, 0.0f, 1.0f));
                 limb_oz = lerpf(limb_oz, -cosf(yaw) * sinf(stride_phase) * 0.25f, clampf(14.0f * dt, 0.0f, 1.0f));
             } else {
+                float pre_vy = vy;
                 vy -= 18.5f * dt;
                 px += vx * dt;
                 py += vy * dt;
                 pz += vz * dt;
 
                 pitch += spin_x * dt;
-                yaw += spin_y * dt;
                 roll += spin_z * dt;
 
                 float ground_y = terrain_height(px, pz);
                 if (py <= ground_y) {
                     py = ground_y;
                     if (fabsf(vy) > 1.5f) {
-                        vy = -vy * 0.40f;
+                        float hard_fall = (fabsf(pre_vy) > 9.5f) ? 1.25f : 1.0f;
+                        vy = -vy * 0.40f * hard_fall;
                         vx *= 0.74f;
                         vz *= 0.74f;
-                        spin_x *= 0.72f;
-                        spin_y *= 0.72f;
-                        spin_z *= 0.72f;
+                        spin_x *= 0.72f * hard_fall;
+                        spin_z *= 0.72f * hard_fall;
                     } else {
                         vy = 0.0f;
                         vx *= powf(0.14f, dt);
                         vz *= powf(0.14f, dt);
                         spin_x *= powf(0.10f, dt);
-                        spin_y *= powf(0.10f, dt);
                         spin_z *= powf(0.10f, dt);
                     }
                 }
@@ -678,8 +781,78 @@ int main(void) {
             pz = clampf(pz, -bound, bound);
         }
 
-        float dist_target = mounted ? 9.2f : 7.6f;
-        cam_dist = lerpf(cam_dist, dist_target, clampf(5.0f * dt, 0.0f, 1.0f));
+        /* Update projectiles & target dummies */
+        for (int i = 0; i < BULLET_COUNT; i++) {
+            if (!g_bullets[i].active) continue;
+            g_bullets[i].x += g_bullets[i].vx * dt;
+            g_bullets[i].y += g_bullets[i].vy * dt;
+            g_bullets[i].z += g_bullets[i].vz * dt;
+            g_bullets[i].life -= dt;
+
+            float gy = terrain_height(g_bullets[i].x, g_bullets[i].z);
+            if (g_bullets[i].y <= gy || g_bullets[i].life <= 0.0f) {
+                g_bullets[i].active = 0;
+                continue;
+            }
+
+            for (int t = 0; t < TARGET_COUNT; t++) {
+                float dx = g_bullets[i].x - g_targets[t].x;
+                float dz = g_bullets[i].z - g_targets[t].z;
+                if ((dx * dx + dz * dz) <= 1.25f &&
+                    g_bullets[i].y >= g_targets[t].y - 0.2f &&
+                    g_bullets[i].y <= g_targets[t].y + 1.8f) {
+                    float blen = sqrtf(g_bullets[i].vx * g_bullets[i].vx + g_bullets[i].vz * g_bullets[i].vz);
+                    float bnx = (blen > 0.001f) ? (g_bullets[i].vx / blen) : 0.0f;
+                    float bnz = (blen > 0.001f) ? (g_bullets[i].vz / blen) : 1.0f;
+                    g_targets[t].knocked = 1;
+                    g_targets[t].vx += bnx * 8.5f;
+                    g_targets[t].vz += bnz * 8.5f;
+                    g_targets[t].vy = fmaxf(g_targets[t].vy, 4.5f);
+                    g_targets[t].spin_x = bnz * 9.0f;
+                    g_targets[t].spin_z = -bnx * 9.0f;
+                    g_targets[t].hit_flash = 0.22f;
+                    g_bullets[i].active = 0;
+                    break;
+                }
+            }
+        }
+
+        for (int t = 0; t < TARGET_COUNT; t++) {
+            if (g_targets[t].hit_flash > 0.0f) {
+                g_targets[t].hit_flash -= dt;
+            }
+            if (g_targets[t].knocked) {
+                g_targets[t].vy -= 18.0f * dt;
+                g_targets[t].x = clampf(g_targets[t].x + g_targets[t].vx * dt, -bound, bound);
+                g_targets[t].z = clampf(g_targets[t].z + g_targets[t].vz * dt, -bound, bound);
+                g_targets[t].y += g_targets[t].vy * dt;
+                g_targets[t].pitch += g_targets[t].spin_x * dt;
+                g_targets[t].roll += g_targets[t].spin_z * dt;
+
+                float gy = terrain_height(g_targets[t].x, g_targets[t].z);
+                if (g_targets[t].y <= gy) {
+                    g_targets[t].y = gy;
+                    if (fabsf(g_targets[t].vy) > 1.2f) {
+                        g_targets[t].vy = -g_targets[t].vy * 0.35f;
+                        g_targets[t].vx *= 0.70f;
+                        g_targets[t].vz *= 0.70f;
+                        g_targets[t].spin_x *= 0.65f;
+                        g_targets[t].spin_z *= 0.65f;
+                    } else {
+                        g_targets[t].vy = 0.0f;
+                        g_targets[t].vx *= powf(0.15f, dt);
+                        g_targets[t].vz *= powf(0.15f, dt);
+                        g_targets[t].spin_x *= powf(0.12f, dt);
+                        g_targets[t].spin_z *= powf(0.12f, dt);
+                    }
+                }
+            } else {
+                g_targets[t].y = terrain_height(g_targets[t].x, g_targets[t].z);
+            }
+        }
+
+        float dist_target = aiming ? 6.0f : (mounted ? 9.2f : 7.6f);
+        cam_dist = lerpf(cam_dist, dist_target, clampf(6.5f * dt, 0.0f, 1.0f));
 
         float cam_smooth = clampf(7.5f * dt, 0.0f, 1.0f);
         cam_look_x = lerpf(cam_look_x, px, cam_smooth);
@@ -697,13 +870,13 @@ int main(void) {
         }
 
         sceGuStart(GU_DIRECT, g_list);
-        sceGuClearColor(0xFF8CA4B8);
+        sceGuClearColor(aiming ? 0xFF758F9E : 0xFF8CA4B8);
         sceGuClearDepth(0);
         sceGuClear(GU_COLOR_BUFFER_BIT | GU_DEPTH_BUFFER_BIT);
 
         sceGumMatrixMode(GU_PROJECTION);
         sceGumLoadIdentity();
-        sceGumPerspective(60.0f, (float)SCR_WIDTH / (float)SCR_HEIGHT, 0.2f, 95.0f);
+        sceGumPerspective(aiming ? 50.0f : 60.0f, (float)SCR_WIDTH / (float)SCR_HEIGHT, 0.2f, 95.0f);
 
         sceGumMatrixMode(GU_VIEW);
         sceGumLoadIdentity();
@@ -722,6 +895,22 @@ int main(void) {
                             g_props[i].yaw, 0.0f, 0.0f,
                             g_props[i].sx, g_props[i].sy, g_props[i].sz,
                             g_props[i].color);
+        }
+
+        for (int t = 0; t < TARGET_COUNT; t++) {
+            unsigned int tcol = (g_targets[t].hit_flash > 0.0f) ? 0xFF60E0FF :
+                                (g_targets[t].knocked ? 0xFF5A4A42 : 0xFF3D5C8A);
+            draw_box_entity(g_targets[t].x, g_targets[t].y + 0.2f, g_targets[t].z,
+                            0.0f, g_targets[t].pitch, g_targets[t].roll,
+                            0.72f, 1.35f, 0.45f, tcol);
+        }
+
+        for (int i = 0; i < BULLET_COUNT; i++) {
+            if (g_bullets[i].active) {
+                draw_box_entity(g_bullets[i].x, g_bullets[i].y, g_bullets[i].z,
+                                cam_yaw, 0.0f, 0.0f,
+                                0.14f, 0.14f, 0.45f, 0xFF50D8FF);
+            }
         }
 
         draw_horse_mount(&horse);
