@@ -14,16 +14,8 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Inspect pspdev environment
+      - name: Inspect pspdev tools
         run: |
           env | grep -i psp || true
-          find / -name "build.mak" 2>/dev/null || true
-
-      - name: Build EBOOT.PBP
-        run: make clean && make
-
-      - name: Upload EBOOT.PBP
-        uses: actions/upload-artifact@v4
-        with:
-          name: rdr1-psp-eboot
-          path: EBOOT.PBP
+          ls -la /usr/local/pspdev /usr/local/pspdev/bin || true
+          find / -name "*.mak" 2>/dev/null || true
