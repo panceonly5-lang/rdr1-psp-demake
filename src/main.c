@@ -17,9 +17,9 @@ PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
 #define GRID_N 64
 #define CELL_SIZE 1.4f
 #define VERTEX_COUNT ((GRID_N) * (GRID_N) * 6)
-#define PROP_COUNT 14
-#define TARGET_COUNT 5
-#define BULLET_COUNT 12
+#define PROP_COUNT 20
+#define TARGET_COUNT 6
+#define BULLET_COUNT 14
 
 typedef struct {
     unsigned int color;
@@ -65,6 +65,7 @@ static TargetDummy g_targets[TARGET_COUNT];
 static Projectile g_bullets[BULLET_COUNT];
 
 static int g_running = 1;
+static int g_round_num = 1;
 
 static int exit_callback(int arg1, int arg2, void *common) {
     g_running = 0;
@@ -101,19 +102,27 @@ static float wrap_angle(float a) {
     return a;
 }
 
+static unsigned int make_abgr(float r, float g, float b) {
+    int ir = (int)clampf(r, 0.0f, 255.0f);
+    int ig = (int)clampf(g, 0.0f, 255.0f);
+    int ib = (int)clampf(b, 0.0f, 255.0f);
+    return 0xFF000000 | ((ib & 0xFF) << 16) | ((ig & 0xFF) << 8) | (ir & 0xFF);
+}
+
 static float terrain_height(float x, float z) {
     float h1 = sinf(x * 0.10f) * cosf(z * 0.10f) * 3.4f;
     float h2 = sinf(x * 0.045f + 0.6f) * cosf(z * 0.045f - 0.35f) * 4.8f;
-    float mesa = expf(-((x - 10.0f) * (x - 10.0f) + (z + 8.0f) * (z + 8.0f)) * 0.003f) * 3.2f;
-    float bowl = -expf(-((x + 12.0f) * (x + 12.0f) + (z - 10.0f) * (z - 10.0f)) * 0.0035f) * 2.4f;
-    return h1 + h2 + mesa + bowl;
+    float mesa = expf(-((x - 12.0f) * (x - 12.0f) + (z + 10.0f) * (z + 10.0f)) * 0.0028f) * 3.6f;
+    float bowl = -expf(-((x + 13.0f) * (x + 13.0f) + (z - 11.0f) * (z - 11.0f)) * 0.0032f) * 2.8f;
+    float ridge = sinf((x * 0.07f) - (z * 0.05f)) * 1.3f;
+    return h1 + h2 + mesa + bowl + ridge;
 }
 
 static unsigned int height_to_color(float h, int shade_boost) {
-    float t = clampf((h + 6.5f) / 14.5f, 0.0f, 1.0f);
-    int r = (int)lerpf(98.0f,  210.0f, t) + shade_boost;
-    int g = (int)lerpf(66.0f,  160.0f, t) + shade_boost;
-    int b = (int)lerpf(44.0f,  106.0f, t) + shade_boost;
+    float t = clampf((h + 7.0f) / 15.5f, 0.0f, 1.0f);
+    int r = (int)lerpf(96.0f,  212.0f, t) + shade_boost;
+    int g = (int)lerpf(64.0f,  158.0f, t) + shade_boost;
+    int b = (int)lerpf(42.0f,  104.0f, t) + shade_boost;
     r = (int)clampf((float)r, 0.0f, 255.0f);
     g = (int)clampf((float)g, 0.0f, 255.0f);
     b = (int)clampf((float)b, 0.0f, 255.0f);
@@ -175,7 +184,14 @@ static void init_props(void) {
         { 12.5f, -13.0f, 0.9f, 4.6f, 0.9f, 1.0f },
         {-13.0f, -12.0f, 0.9f, 3.2f, 0.9f, 1.0f },
         { 22.0f,  -8.0f, 3.4f, 2.6f, 3.0f, 0.0f },
-        {-21.0f,   9.0f, 3.0f, 2.4f, 3.2f, 0.0f }
+        {-21.0f,   9.0f, 3.0f, 2.4f, 3.2f, 0.0f },
+        /* Canyon / mesa rock clusters */
+        { 14.0f, -11.0f, 3.6f, 3.0f, 2.6f, 0.0f },
+        { 10.5f, -14.5f, 2.5f, 2.1f, 2.4f, 0.0f },
+        {-15.0f,  10.0f, 3.2f, 2.5f, 2.8f, 0.0f },
+        {-11.0f,  15.5f, 2.3f, 1.9f, 2.1f, 0.0f },
+        {  0.0f, -23.0f, 1.0f, 4.4f, 1.0f, 1.0f },
+        { 24.0f,  14.0f, 1.0f, 3.8f, 1.0f, 1.0f }
     };
 
     for (int i = 0; i < PROP_COUNT; i++) {
@@ -199,18 +215,22 @@ static void init_props(void) {
     }
 }
 
-static void init_targets(void) {
+static void init_targets(int seed_offset) {
     float coords[TARGET_COUNT][2] = {
-        {  5.5f,  9.5f },
-        { -9.0f,  3.5f },
-        { 12.0f, -4.0f },
-        { -5.0f,-12.5f },
-        { 17.5f,  9.0f }
+        {  5.5f,   9.5f },
+        { -9.0f,   3.5f },
+        { 12.0f,  -4.0f },
+        { -5.0f, -12.5f },
+        { 17.5f,   9.0f },
+        {-14.0f,  -8.0f }
     };
 
     for (int i = 0; i < TARGET_COUNT; i++) {
-        g_targets[i].x = coords[i][0];
-        g_targets[i].z = coords[i][1];
+        int idx = (i + seed_offset) % TARGET_COUNT;
+        float shift_x = ((seed_offset % 3) - 1) * 1.6f;
+        float shift_z = (((seed_offset + 1) % 3) - 1) * 1.6f;
+        g_targets[i].x = coords[idx][0] + shift_x;
+        g_targets[i].z = coords[idx][1] + shift_z;
         g_targets[i].y = terrain_height(g_targets[i].x, g_targets[i].z);
         g_targets[i].vx = 0.0f;
         g_targets[i].vy = 0.0f;
@@ -377,7 +397,7 @@ int main(void) {
     init_gu();
     build_terrain_mesh();
     init_props();
-    init_targets();
+    init_targets(0);
 
     sceCtrlSetSamplingCycle(0);
     sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG);
@@ -402,6 +422,7 @@ int main(void) {
     int mounted = 0;
     float stamina = 100.0f;
     float fire_cooldown = 0.0f;
+    float round_reset_timer = 0.0f;
 
     float head_ox = 0.0f, head_oy = 1.18f, head_oz = 0.0f;
     float limb_ox = 0.0f, limb_oy = 0.45f, limb_oz = 0.0f;
@@ -415,6 +436,9 @@ int main(void) {
     float cam_pitch = 0.26f;
     float cam_dist = 7.8f;
     float cam_look_x = px, cam_look_y = py + 1.2f, cam_look_z = pz;
+
+    float fog_r = 184.0f, fog_g = 164.0f, fog_b = 140.0f;
+    float fog_near = 14.0f, fog_far = 46.0f;
 
     unsigned int prev_tick = sceKernelGetSystemTimeLow();
 
@@ -437,10 +461,9 @@ int main(void) {
 
         int aiming = (pad.Buttons & PSP_CTRL_LTRIGGER) != 0;
 
-        /* Lock-on assist toward nearest target when holding L1 */
         if (aiming) {
             int best_idx = -1;
-            float best_d2 = 28.0f * 28.0f;
+            float best_d2 = 30.0f * 30.0f;
             for (int i = 0; i < TARGET_COUNT; i++) {
                 float dx = g_targets[i].x - px;
                 float dz = g_targets[i].z - pz;
@@ -471,7 +494,6 @@ int main(void) {
         unsigned int pressed = pad.Buttons & ~prev_buttons;
         prev_buttons = pad.Buttons;
 
-        /* R1 acts as shoot when aiming with L1; otherwise sprint/gallop */
         int want_shoot = aiming && ((pad.Buttons & PSP_CTRL_RTRIGGER) != 0);
         int sprinting = (!aiming) && ((pad.Buttons & PSP_CTRL_RTRIGGER) != 0) && (stamina > 2.0f);
 
@@ -489,7 +511,6 @@ int main(void) {
             fire_cooldown = 0.24f;
         }
 
-        /* Square: mount / dismount horse */
         if (pressed & PSP_CTRL_SQUARE) {
             if (mounted) {
                 mounted = 0;
@@ -514,7 +535,6 @@ int main(void) {
             }
         }
 
-        /* Circle: ragdoll tumble / bail off horse */
         if (pressed & PSP_CTRL_CIRCLE) {
             if (!ragdoll_mode) {
                 ragdoll_mode = 1;
@@ -546,11 +566,11 @@ int main(void) {
             }
         }
 
-        /* Triangle: reset player, horse & targets */
         if (pressed & PSP_CTRL_TRIANGLE) {
             mounted = 0;
             ragdoll_mode = 0;
             stamina = 100.0f;
+            round_reset_timer = 0.0f;
             px = 0.0f;
             pz = 0.0f;
             py = terrain_height(px, pz);
@@ -563,7 +583,7 @@ int main(void) {
             horse.yaw = 0.4f;
             cam_pitch = 0.26f;
             grounded = 1;
-            init_targets();
+            init_targets(g_round_num);
         }
 
         float bound = (GRID_N * CELL_SIZE) * 0.46f;
@@ -798,9 +818,9 @@ int main(void) {
             for (int t = 0; t < TARGET_COUNT; t++) {
                 float dx = g_bullets[i].x - g_targets[t].x;
                 float dz = g_bullets[i].z - g_targets[t].z;
-                if ((dx * dx + dz * dz) <= 1.25f &&
+                if ((dx * dx + dz * dz) <= 1.35f &&
                     g_bullets[i].y >= g_targets[t].y - 0.2f &&
-                    g_bullets[i].y <= g_targets[t].y + 1.8f) {
+                    g_bullets[i].y <= g_targets[t].y + 1.9f) {
                     float blen = sqrtf(g_bullets[i].vx * g_bullets[i].vx + g_bullets[i].vz * g_bullets[i].vz);
                     float bnx = (blen > 0.001f) ? (g_bullets[i].vx / blen) : 0.0f;
                     float bnz = (blen > 0.001f) ? (g_bullets[i].vz / blen) : 1.0f;
@@ -817,11 +837,13 @@ int main(void) {
             }
         }
 
+        int knocked_count = 0;
         for (int t = 0; t < TARGET_COUNT; t++) {
             if (g_targets[t].hit_flash > 0.0f) {
                 g_targets[t].hit_flash -= dt;
             }
             if (g_targets[t].knocked) {
+                knocked_count++;
                 g_targets[t].vy -= 18.0f * dt;
                 g_targets[t].x = clampf(g_targets[t].x + g_targets[t].vx * dt, -bound, bound);
                 g_targets[t].z = clampf(g_targets[t].z + g_targets[t].vz * dt, -bound, bound);
@@ -851,6 +873,34 @@ int main(void) {
             }
         }
 
+        /* Auto-cycle to next round once all targets are knocked */
+        if (knocked_count == TARGET_COUNT) {
+            round_reset_timer += dt;
+            if (round_reset_timer >= 2.2f) {
+                round_reset_timer = 0.0f;
+                g_round_num++;
+                init_targets(g_round_num);
+            }
+        } else {
+            round_reset_timer = 0.0f;
+        }
+
+        /* Zone & aim atmosphere shifting */
+        float elev_t = clampf((py + 4.0f) / 10.0f, 0.0f, 1.0f);
+        float tgt_r = aiming ? 158.0f : lerpf(184.0f, 198.0f, elev_t);
+        float tgt_g = aiming ? 143.0f : lerpf(164.0f, 148.0f, elev_t);
+        float tgt_b = aiming ? 117.0f : lerpf(140.0f, 118.0f, elev_t);
+        float tgt_near = aiming ? 12.0f : lerpf(14.0f, 16.0f, elev_t);
+        float tgt_far = aiming ? 40.0f : lerpf(46.0f, 52.0f, elev_t);
+
+        float fog_smooth = clampf(3.0f * dt, 0.0f, 1.0f);
+        fog_r = lerpf(fog_r, tgt_r, fog_smooth);
+        fog_g = lerpf(fog_g, tgt_g, fog_smooth);
+        fog_b = lerpf(fog_b, tgt_b, fog_smooth);
+        fog_near = lerpf(fog_near, tgt_near, fog_smooth);
+        fog_far = lerpf(fog_far, tgt_far, fog_smooth);
+        unsigned int sky_col = make_abgr(fog_r, fog_g, fog_b);
+
         float dist_target = aiming ? 6.0f : (mounted ? 9.2f : 7.6f);
         cam_dist = lerpf(cam_dist, dist_target, clampf(6.5f * dt, 0.0f, 1.0f));
 
@@ -870,7 +920,8 @@ int main(void) {
         }
 
         sceGuStart(GU_DIRECT, g_list);
-        sceGuClearColor(aiming ? 0xFF758F9E : 0xFF8CA4B8);
+        sceGuFog(fog_near, fog_far, sky_col);
+        sceGuClearColor(sky_col);
         sceGuClearDepth(0);
         sceGuClear(GU_COLOR_BUFFER_BIT | GU_DEPTH_BUFFER_BIT);
 
