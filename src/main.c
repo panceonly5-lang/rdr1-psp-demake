@@ -19,7 +19,7 @@ PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
 #define VERTEX_COUNT ((GRID_N) * (GRID_N) * 6)
 #define PROP_COUNT 20
 #define TARGET_COUNT 6
-#define BULLET_COUNT 16
+#define BULLET_COUNT 20
 #define MAX_MARKS 4
 
 typedef struct {
@@ -32,7 +32,7 @@ typedef struct {
     float radius;
     float sx, sy, sz;
     float yaw;
-    int is_cover;
+    int is_full_cover;
     unsigned int color;
 } WorldProp;
 
@@ -182,27 +182,28 @@ static void build_terrain_mesh(void) {
 }
 
 static void init_props(void) {
+    /* Tall rocks, walls/pillars, and boulders that fully conceal crouched character */
     float layout[PROP_COUNT][6] = {
-        {  7.0f,   5.5f, 2.4f, 1.5f, 1.8f, 1.0f },
-        { -8.5f,   7.5f, 2.8f, 1.6f, 2.2f, 1.0f },
-        {  9.5f,  -7.5f, 2.2f, 1.4f, 1.8f, 1.0f },
-        { -6.5f,  -9.5f, 2.5f, 2.8f, 2.0f, 1.0f },
-        { 15.0f,   2.0f, 3.2f, 2.5f, 2.8f, 0.0f },
-        {-15.5f,  -3.5f, 2.3f, 1.5f, 1.9f, 1.0f },
-        {  2.0f,  16.0f, 2.5f, 1.5f, 2.2f, 1.0f },
-        { -2.5f, -16.0f, 2.4f, 1.5f, 2.0f, 1.0f },
-        { 11.5f,  11.0f, 0.9f, 4.2f, 0.9f, 0.0f },
-        {-12.0f,  12.5f, 0.9f, 3.6f, 0.9f, 0.0f },
-        { 12.5f, -13.0f, 0.9f, 4.6f, 0.9f, 0.0f },
-        {-13.0f, -12.0f, 0.9f, 3.2f, 0.9f, 0.0f },
-        { 22.0f,  -8.0f, 3.4f, 2.6f, 3.0f, 0.0f },
-        {-21.0f,   9.0f, 3.0f, 2.4f, 3.2f, 0.0f },
-        { 14.0f, -11.0f, 3.6f, 3.0f, 2.6f, 0.0f },
-        { 10.5f, -14.5f, 2.5f, 2.1f, 2.4f, 0.0f },
-        {-15.0f,  10.0f, 3.2f, 2.5f, 2.8f, 0.0f },
+        {  7.0f,   5.5f, 2.6f, 2.1f, 2.0f, 1.0f },
+        { -8.5f,   7.5f, 3.0f, 2.4f, 2.4f, 1.0f },
+        {  9.5f,  -7.5f, 2.5f, 2.0f, 2.0f, 1.0f },
+        { -6.5f,  -9.5f, 2.7f, 2.9f, 2.2f, 1.0f },
+        { 15.0f,   2.0f, 3.4f, 2.7f, 2.8f, 1.0f },
+        {-15.5f,  -3.5f, 2.6f, 2.1f, 2.1f, 1.0f },
+        {  2.0f,  16.0f, 2.8f, 2.2f, 2.3f, 1.0f },
+        { -2.5f, -16.0f, 2.6f, 2.1f, 2.1f, 1.0f },
+        { 11.5f,  11.0f, 1.2f, 4.2f, 1.2f, 1.0f },
+        {-12.0f,  12.5f, 1.2f, 3.6f, 1.2f, 1.0f },
+        { 12.5f, -13.0f, 1.2f, 4.6f, 1.2f, 1.0f },
+        {-13.0f, -12.0f, 1.2f, 3.2f, 1.2f, 1.0f },
+        { 22.0f,  -8.0f, 3.4f, 2.6f, 3.0f, 1.0f },
+        {-21.0f,   9.0f, 3.0f, 2.4f, 3.2f, 1.0f },
+        { 14.0f, -11.0f, 3.6f, 3.0f, 2.6f, 1.0f },
+        { 10.5f, -14.5f, 2.5f, 2.1f, 2.4f, 1.0f },
+        {-15.0f,  10.0f, 3.2f, 2.5f, 2.8f, 1.0f },
         {-11.0f,  15.5f, 2.3f, 1.9f, 2.1f, 0.0f },
-        {  0.0f, -23.0f, 1.0f, 4.4f, 1.0f, 0.0f },
-        { 24.0f,  14.0f, 1.0f, 3.8f, 1.0f, 0.0f }
+        {  0.0f, -23.0f, 1.3f, 4.4f, 1.3f, 1.0f },
+        { 24.0f,  14.0f, 1.3f, 3.8f, 1.3f, 1.0f }
     };
 
     for (int i = 0; i < PROP_COUNT; i++) {
@@ -211,7 +212,7 @@ static void init_props(void) {
         float sx = layout[i][2];
         float sy = layout[i][3];
         float sz = layout[i][4];
-        int cover = (layout[i][5] > 0.5f);
+        int full_cov = (layout[i][5] > 0.5f) && (sy >= 1.8f);
         float gy = terrain_height(px, pz);
 
         g_props[i].x = px;
@@ -222,8 +223,8 @@ static void init_props(void) {
         g_props[i].sz = sz;
         g_props[i].radius = ((sx + sz) * 0.25f) + 0.35f;
         g_props[i].yaw = i * 0.63f;
-        g_props[i].is_cover = cover;
-        g_props[i].color = cover ? 0xFF4F5E6B : ((i % 2 == 0) ? 0xFF5A524A : 0xFF6B6056);
+        g_props[i].is_full_cover = full_cov;
+        g_props[i].color = full_cov ? 0xFF535E68 : ((i % 2 == 0) ? 0xFF5A524A : 0xFF6B6056);
     }
 }
 
@@ -454,7 +455,7 @@ int main(void) {
 
     float yaw = 0.0f;
     float pitch = 0.0f, roll = 0.0f;
-    float spin_x = 0.0f, spin_y = 0.0f, spin_z = 0.0f;
+    float spin_x = 0.0f, spin_z = 0.0f;
 
     Mount horse;
     horse.x = 4.5f;
@@ -473,6 +474,10 @@ int main(void) {
     float dead_eye = 100.0f;
     int dead_eye_active = 0;
     int marked_count = 0;
+    int volley_remaining = 0;
+    float volley_timer = 0.0f;
+    int prev_want_shoot = 0;
+
     float fire_cooldown = 0.0f;
     float recoil_kick = 0.0f;
     float round_reset_timer = 0.0f;
@@ -480,7 +485,7 @@ int main(void) {
 
     float head_ox = 0.0f, head_oy = 1.18f, head_oz = 0.0f;
     float limb_ox = 0.0f, limb_oy = 0.45f, limb_oz = 0.0f;
-    float cover_lean_x = 0.0f, cover_lean_z = 0.0f;
+    float cover_peek_x = 0.0f, cover_peek_z = 0.0f;
 
     float stride_phase = 0.0f;
     int ragdoll_mode = 0;
@@ -505,7 +510,7 @@ int main(void) {
         if (dt > 0.05f) dt = 0.05f;
 
         if (fire_cooldown > 0.0f) fire_cooldown -= dt;
-        if (recoil_kick > 0.0f) recoil_kick = fmaxf(0.0f, recoil_kick - 6.0f * dt);
+        if (recoil_kick > 0.0f) recoil_kick = fmaxf(0.0f, recoil_kick - 6.5f * dt);
 
         SceCtrlData pad;
         sceCtrlReadBufferPositive(&pad, 1);
@@ -519,53 +524,64 @@ int main(void) {
         prev_buttons = pad.Buttons;
 
         int aiming = (pad.Buttons & PSP_CTRL_LTRIGGER) != 0;
+        int want_shoot = aiming && ((pad.Buttons & PSP_CTRL_RTRIGGER) != 0);
+        int shoot_just_pressed = want_shoot && !prev_want_shoot;
+        int shoot_just_released = !want_shoot && prev_want_shoot;
+        prev_want_shoot = want_shoot;
 
+        /* Toggle Dead Eye with L1 + Circle */
         if (aiming && (pressed & PSP_CTRL_CIRCLE) && !ragdoll_mode) {
             if (dead_eye_active) {
                 dead_eye_active = 0;
-                clear_marks();
+                if (marked_count > 0) {
+                    volley_remaining = marked_count;
+                    volley_timer = 0.02f;
+                }
                 marked_count = 0;
             } else if (dead_eye > 8.0f) {
                 dead_eye_active = 1;
                 clear_marks();
                 marked_count = 0;
+                volley_remaining = 0;
             }
         }
 
         if (dead_eye_active && (!aiming || dead_eye <= 0.5f || ragdoll_mode)) {
             dead_eye_active = 0;
-            clear_marks();
+            if (marked_count > 0) {
+                volley_remaining = marked_count;
+                volley_timer = 0.02f;
+            }
             marked_count = 0;
         }
 
         if (dead_eye_active) {
-            dead_eye = clampf(dead_eye - 15.0f * dt, 0.0f, 100.0f);
+            dead_eye = clampf(dead_eye - 14.0f * dt, 0.0f, 100.0f);
         } else {
             dead_eye = clampf(dead_eye + 9.0f * dt, 0.0f, 100.0f);
         }
 
         float world_dt = dead_eye_active ? (dt * 0.28f) : dt;
 
-        /* Detect nearby cover prop for hide-and-shoot */
+        /* Full cover detection on tall rocks/walls/pillars */
         int near_cover = -1;
         if (!mounted && !ragdoll_mode && grounded) {
-            float best_cd = 1.35f;
+            float best_cd = 1.45f;
             for (int i = 0; i < PROP_COUNT; i++) {
-                if (!g_props[i].is_cover) continue;
+                if (!g_props[i].is_full_cover) continue;
                 float dx = g_props[i].x - px;
                 float dz = g_props[i].z - pz;
                 float dist = sqrtf(dx * dx + dz * dz);
                 float edge_dist = dist - g_props[i].radius;
-                if (edge_dist < best_cd && py <= g_props[i].y + g_props[i].sy + 0.5f) {
+                if (edge_dist < best_cd && py <= g_props[i].y + g_props[i].sy + 0.3f) {
                     best_cd = edge_dist;
                     near_cover = i;
                 }
             }
         }
 
-        int want_shoot = aiming && ((pad.Buttons & PSP_CTRL_RTRIGGER) != 0);
         int in_cover = (near_cover >= 0);
-        int peeking_shot = in_cover && (aiming || want_shoot);
+        int peeking_shot = in_cover && (aiming || want_shoot || (volley_remaining > 0));
 
         int manual_turn = ((pad.Buttons & PSP_CTRL_LEFT) != 0) || ((pad.Buttons & PSP_CTRL_RIGHT) != 0);
         float aim_turn_speed = aiming ? 1.65f : 2.1f;
@@ -615,12 +631,69 @@ int main(void) {
             stamina = clampf(stamina + 16.0f * world_dt, 0.0f, 100.0f);
         }
 
-        if (want_shoot && fire_cooldown <= 0.0f && !ragdoll_mode) {
-            float peek_out = peeking_shot ? 0.55f : 0.0f;
+        /* Dead Eye Mark phase: tag targets while holding R1 in Dead Eye */
+        if (dead_eye_active && shoot_just_pressed && !ragdoll_mode) {
+            if (assisted_target >= 0 && !g_targets[assisted_target].knocked &&
+                !g_targets[assisted_target].marked && marked_count < MAX_MARKS) {
+                g_targets[assisted_target].marked = 1;
+                marked_count++;
+                recoil_kick = 0.14f;
+            } else {
+                float peek_out = peeking_shot ? 0.65f : 0.0f;
+                float mx = px + sinf(cam_yaw) * (0.75f + peek_out);
+                float my = py + (peeking_shot ? 1.15f : 0.96f);
+                float mz = pz + cosf(cam_yaw) * (0.75f + peek_out);
+                spawn_bullet(mx, my, mz, sinf(cam_yaw), -sinf(cam_pitch) * 0.65f + 0.03f, cosf(cam_yaw), 54.0f);
+                recoil_kick = 0.24f;
+            }
+        }
+
+        /* Release R1 during Dead Eye to trigger rapid volley execution on marked targets */
+        if (shoot_just_released && marked_count > 0) {
+            volley_remaining = marked_count;
+            volley_timer = 0.02f;
+            dead_eye_active = 0;
+            marked_count = 0;
+        }
+
+        if (volley_remaining > 0 && !ragdoll_mode) {
+            volley_timer -= dt;
+            if (volley_timer <= 0.0f) {
+                int chosen = -1;
+                for (int t = 0; t < TARGET_COUNT; t++) {
+                    if (g_targets[t].marked && !g_targets[t].knocked) {
+                        chosen = t;
+                        break;
+                    }
+                }
+                if (chosen >= 0) {
+                    float peek_out = peeking_shot ? 0.65f : 0.0f;
+                    float mx = px + sinf(cam_yaw) * (0.75f + peek_out);
+                    float my = py + (peeking_shot ? 1.15f : 0.96f);
+                    float mz = pz + cosf(cam_yaw) * (0.75f + peek_out);
+                    float dx = g_targets[chosen].x - mx;
+                    float dy = (g_targets[chosen].y + 0.85f) - my;
+                    float dz = g_targets[chosen].z - mz;
+                    cam_yaw = wrap_angle(atan2f(dx, dz));
+                    if (!mounted) yaw = cam_yaw;
+                    spawn_bullet(mx, my, mz, dx, dy, dz, 62.0f);
+                    g_targets[chosen].marked = 0;
+                    recoil_kick = 0.30f;
+                }
+                volley_remaining--;
+                volley_timer = 0.11f;
+                if (volley_remaining <= 0) {
+                    clear_marks();
+                }
+            }
+        }
+
+        /* Normal manual/assisted shooting outside Dead Eye mark mode */
+        if (!dead_eye_active && volley_remaining == 0 && want_shoot && fire_cooldown <= 0.0f && !ragdoll_mode) {
+            float peek_out = peeking_shot ? 0.65f : 0.0f;
             float muzzle_x = px + sinf(cam_yaw) * (0.75f + peek_out);
-            float muzzle_y = py + (peeking_shot ? 1.05f : 0.96f);
+            float muzzle_y = py + (peeking_shot ? 1.15f : 0.96f);
             float muzzle_z = pz + cosf(cam_yaw) * (0.75f + peek_out);
-            float spd = dead_eye_active ? 56.0f : 44.0f;
 
             float dir_x = sinf(cam_yaw);
             float dir_y = -sinf(cam_pitch) * 0.65f + 0.03f;
@@ -632,21 +705,16 @@ int main(void) {
                 float tz = g_targets[assisted_target].z;
                 float to_yaw = atan2f(tx - muzzle_x, tz - muzzle_z);
                 float yaw_err = fabsf(wrap_angle(to_yaw - cam_yaw));
-
                 if (yaw_err < 0.14f) {
                     dir_x = tx - muzzle_x;
                     dir_y = ty - muzzle_y;
                     dir_z = tz - muzzle_z;
-                    if (dead_eye_active && marked_count < MAX_MARKS && !g_targets[assisted_target].marked) {
-                        g_targets[assisted_target].marked = 1;
-                        marked_count++;
-                    }
                 }
             }
 
-            spawn_bullet(muzzle_x, muzzle_y, muzzle_z, dir_x, dir_y, dir_z, spd);
-            fire_cooldown = dead_eye_active ? 0.15f : 0.28f;
-            recoil_kick = dead_eye_active ? 0.22f : 0.35f;
+            spawn_bullet(muzzle_x, muzzle_y, muzzle_z, dir_x, dir_y, dir_z, 44.0f);
+            fire_cooldown = 0.28f;
+            recoil_kick = 0.35f;
         }
 
         float bound = (GRID_N * CELL_SIZE) * 0.46f;
@@ -680,6 +748,8 @@ int main(void) {
             ragdoll_mode = 0;
             dead_eye_active = 0;
             marked_count = 0;
+            volley_remaining = 0;
+            clear_marks();
             ragdoll_recover_timer = 0.0f;
             stamina = 100.0f;
             dead_eye = 100.0f;
@@ -688,7 +758,7 @@ int main(void) {
             pz = 0.0f;
             py = terrain_height(px, pz);
             vx = vy = vz = 0.0f;
-            pitch = roll = spin_x = spin_y = spin_z = 0.0f;
+            pitch = roll = spin_x = spin_z = 0.0f;
             horse.x = 4.5f;
             horse.z = 2.0f;
             horse.y = terrain_height(horse.x, horse.z);
@@ -703,12 +773,15 @@ int main(void) {
         }
 
         if (mounted) {
-            /* Realistic horse braking & rein-in: pulling stick back brakes instead of fast reverse */
+            /* Smooth forward ramp-up, braking, pivot turn, and controlled slow backstep */
+            float stick_fwd = -ly;
+            int rein_back = (stick_fwd < -0.05f);
+            int deep_back = (stick_fwd < -0.60f);
             float turn_input = -lx;
-            float turn_rate = lerpf(2.2f, 1.35f, clampf(fabsf(horse.speed) / 16.0f, 0.0f, 1.0f));
-            horse.yaw = wrap_angle(horse.yaw + turn_input * turn_rate * world_dt);
+            float base_turn = lerpf(2.2f, 1.35f, clampf(fabsf(horse.speed) / 16.0f, 0.0f, 1.0f));
+            float pivot_boost = (rein_back && fabsf(horse.speed) < 1.3f && fabsf(turn_input) > 0.05f) ? 1.55f : 1.0f;
+            horse.yaw = wrap_angle(horse.yaw + turn_input * base_turn * pivot_boost * world_dt);
 
-            float stick_fwd = -ly; /* > 0 forward, < 0 pull back to brake/hold */
             if (stick_fwd > 0.05f) {
                 horse.braking = lerpf(horse.braking, 0.0f, clampf(10.0f * world_dt, 0.0f, 1.0f));
                 horse.push_time += world_dt;
@@ -717,17 +790,19 @@ int main(void) {
                 float target_spd = stick_fwd * base_cap * warmup;
                 float accel_rate = sprinting ? 4.4f : 2.6f;
                 horse.speed = lerpf(horse.speed, target_spd, clampf(accel_rate * world_dt, 0.0f, 1.0f));
-            } else if (stick_fwd < -0.05f) {
-                /* Active braking / pulling reins */
+            } else if (rein_back) {
                 horse.braking = lerpf(horse.braking, 1.0f, clampf(9.0f * world_dt, 0.0f, 1.0f));
                 horse.push_time = fmaxf(0.0f, horse.push_time - 3.5f * world_dt);
                 if (horse.speed > 0.15f) {
-                    horse.speed = fmaxf(0.0f, horse.speed - 11.5f * (-stick_fwd) * world_dt);
+                    horse.speed = fmaxf(0.0f, horse.speed - 11.0f * (-stick_fwd) * world_dt);
+                } else if (deep_back && fabsf(turn_input) < 0.05f) {
+                    /* Controlled slow step-back when held deep back while stationary */
+                    horse.speed = lerpf(horse.speed, -2.5f, clampf(4.5f * world_dt, 0.0f, 1.0f));
                 } else {
-                    horse.speed = 0.0f;
+                    horse.speed = lerpf(horse.speed, 0.0f, clampf(6.0f * world_dt, 0.0f, 1.0f));
+                    if (fabsf(horse.speed) < 0.05f) horse.speed = 0.0f;
                 }
             } else {
-                /* Neutral coasting deceleration */
                 horse.braking = lerpf(horse.braking, 0.0f, clampf(7.0f * world_dt, 0.0f, 1.0f));
                 horse.push_time = fmaxf(0.0f, horse.push_time - 2.0f * world_dt);
                 horse.speed = lerpf(horse.speed, 0.0f, clampf(3.2f * world_dt, 0.0f, 1.0f));
@@ -747,13 +822,15 @@ int main(void) {
             float h_back  = terrain_height(horse.x - hfx * 0.8f, horse.z - hfz * 0.8f);
             float slope_pitch = clampf(atan2f(h_front - h_back, 1.6f), -0.35f, 0.35f);
             float brake_pitch = -horse.braking * clampf(horse.speed / 12.0f, 0.0f, 1.0f) * 0.14f;
-            horse.pitch = lerpf(horse.pitch, slope_pitch + clampf(horse.speed / 30.0f, -0.05f, 0.14f) + brake_pitch,
+            horse.pitch = lerpf(horse.pitch, slope_pitch + clampf(horse.speed / 30.0f, -0.06f, 0.14f) + brake_pitch,
                                 clampf(8.5f * world_dt, 0.0f, 1.0f));
-            horse.roll  = lerpf(horse.roll, -turn_input * clampf(fabsf(horse.speed) / 11.0f, 0.0f, 1.0f) * 0.16f,
+            horse.roll  = lerpf(horse.roll, -turn_input * clampf(fabsf(horse.speed) / 11.0f + (rein_back ? 0.35f : 0.0f), 0.0f, 1.0f) * 0.16f,
                                 clampf(8.5f * world_dt, 0.0f, 1.0f));
 
-            if (fabsf(horse.speed) > 0.25f) {
+            if (fabsf(horse.speed) > 0.20f) {
                 horse.stride += (1.8f + fabsf(horse.speed) * (sprinting ? 1.45f : 1.05f)) * world_dt;
+            } else if (rein_back && fabsf(turn_input) > 0.05f) {
+                horse.stride += 3.2f * world_dt;
             }
 
             float horse_r = 0.85f;
@@ -782,7 +859,6 @@ int main(void) {
                         vz = nz * (impact_spd * 0.75f);
                         vy = 5.0f;
                         spin_x = 8.5f;
-                        spin_y = 4.2f;
                         spin_z = -6.5f;
                         break;
                     }
@@ -804,8 +880,8 @@ int main(void) {
                 limb_ox = 0.0f;
                 limb_oy = -0.15f;
                 limb_oz = 0.0f;
-                cover_lean_x = 0.0f;
-                cover_lean_z = 0.0f;
+                cover_peek_x = 0.0f;
+                cover_peek_z = 0.0f;
             }
         } else {
             horse.braking = lerpf(horse.braking, 0.0f, clampf(8.0f * world_dt, 0.0f, 1.0f));
@@ -842,7 +918,7 @@ int main(void) {
                     wish_z /= len;
                 }
 
-                float speed = sprinting ? 10.5f : (in_cover ? 3.8f : 6.2f);
+                float speed = sprinting ? 10.5f : (in_cover ? 3.4f : 6.2f);
                 vx = lerpf(vx, wish_x * speed, clampf(8.5f * world_dt, 0.0f, 1.0f));
                 vz = lerpf(vz, wish_z * speed, clampf(8.5f * world_dt, 0.0f, 1.0f));
 
@@ -882,29 +958,36 @@ int main(void) {
                     stride_phase = lerpf(stride_phase, 0.0f, clampf(10.0f * world_dt, 0.0f, 1.0f));
                 }
 
-                /* Hide & shoot stance: crouch low behind cover, peek out when aiming/shooting */
-                float crouch_pitch = (in_cover && !peeking_shot) ? 0.36f : 0.0f;
-                float crouch_drop  = (in_cover && !peeking_shot) ? -0.24f : 0.0f;
+                /* Full cover: crouch low behind tall cover, peek sideways/outward when aiming/shooting */
+                float crouch_pitch = (in_cover && !peeking_shot) ? 0.42f : 0.0f;
+                float crouch_drop  = (in_cover && !peeking_shot) ? -0.32f : 0.0f;
                 float lean = clampf(horiz_speed / 11.0f, 0.0f, 1.0f) * (sprinting ? 0.22f : 0.10f) + crouch_pitch;
                 pitch = lerpf(pitch, lean, clampf(12.0f * world_dt, 0.0f, 1.0f));
                 roll = lerpf(roll, 0.0f, clampf(12.0f * world_dt, 0.0f, 1.0f));
 
-                float tgt_lean_x = peeking_shot ? (sinf(cam_yaw) * 0.42f) : 0.0f;
-                float tgt_lean_z = peeking_shot ? (cosf(cam_yaw) * 0.42f) : 0.0f;
-                cover_lean_x = lerpf(cover_lean_x, tgt_lean_x, clampf(12.0f * world_dt, 0.0f, 1.0f));
-                cover_lean_z = lerpf(cover_lean_z, tgt_lean_z, clampf(12.0f * world_dt, 0.0f, 1.0f));
+                float tgt_peek_x = 0.0f;
+                float tgt_peek_z = 0.0f;
+                if (peeking_shot) {
+                    /* Peek out laterally & toward aim direction */
+                    float side_x = -cosf(cam_yaw) * 0.45f;
+                    float side_z =  sinf(cam_yaw) * 0.45f;
+                    tgt_peek_x = sinf(cam_yaw) * 0.35f + side_x;
+                    tgt_peek_z = cosf(cam_yaw) * 0.35f + side_z;
+                }
+                cover_peek_x = lerpf(cover_peek_x, tgt_peek_x, clampf(12.0f * world_dt, 0.0f, 1.0f));
+                cover_peek_z = lerpf(cover_peek_z, tgt_peek_z, clampf(12.0f * world_dt, 0.0f, 1.0f));
 
                 float bob = grounded ? fabsf(sinf(stride_phase)) * 0.08f : 0.0f;
-                head_ox = lerpf(head_ox, sinf(yaw) * (0.12f + lean * 0.35f) + cover_lean_x, clampf(14.0f * world_dt, 0.0f, 1.0f));
+                head_ox = lerpf(head_ox, sinf(yaw) * (0.12f + lean * 0.35f) + cover_peek_x, clampf(14.0f * world_dt, 0.0f, 1.0f));
                 head_oy = lerpf(head_oy, 1.16f + bob + crouch_drop, clampf(14.0f * world_dt, 0.0f, 1.0f));
-                head_oz = lerpf(head_oz, cosf(yaw) * (0.12f + lean * 0.35f) + cover_lean_z, clampf(14.0f * world_dt, 0.0f, 1.0f));
+                head_oz = lerpf(head_oz, cosf(yaw) * (0.12f + lean * 0.35f) + cover_peek_z, clampf(14.0f * world_dt, 0.0f, 1.0f));
 
                 limb_ox = lerpf(limb_ox, -sinf(yaw) * sinf(stride_phase) * 0.25f, clampf(14.0f * world_dt, 0.0f, 1.0f));
-                limb_oy = lerpf(limb_oy, 0.35f + bob * 0.5f + crouch_drop * 0.6f, clampf(14.0f * world_dt, 0.0f, 1.0f));
+                limb_oy = lerpf(limb_oy, 0.35f + bob * 0.5f + crouch_drop * 0.5f, clampf(14.0f * world_dt, 0.0f, 1.0f));
                 limb_oz = lerpf(limb_oz, -cosf(yaw) * sinf(stride_phase) * 0.25f, clampf(14.0f * world_dt, 0.0f, 1.0f));
             } else {
-                cover_lean_x = 0.0f;
-                cover_lean_z = 0.0f;
+                cover_peek_x = 0.0f;
+                cover_peek_z = 0.0f;
                 float pre_vy = vy;
                 vy -= 18.5f * world_dt;
                 px += vx * world_dt;
@@ -1003,11 +1086,11 @@ int main(void) {
                 continue;
             }
 
-            /* Cover props block stray bullets when player isn't peeking out */
+            /* Full cover props block bullets when shooter isn't peeking out */
             int blocked_by_cover = 0;
             if (!peeking_shot) {
                 for (int p = 0; p < PROP_COUNT; p++) {
-                    if (!g_props[p].is_cover) continue;
+                    if (!g_props[p].is_full_cover) continue;
                     float pdx = g_bullets[i].x - g_props[p].x;
                     float pdz = g_bullets[i].z - g_props[p].z;
                     if ((pdx * pdx + pdz * pdz) <= (g_props[p].radius * g_props[p].radius) &&
@@ -1087,6 +1170,7 @@ int main(void) {
             if (round_reset_timer >= 2.2f) {
                 round_reset_timer = 0.0f;
                 marked_count = 0;
+                volley_remaining = 0;
                 g_round_num++;
                 init_targets(g_round_num);
             }
@@ -1113,9 +1197,9 @@ int main(void) {
         cam_dist = lerpf(cam_dist, dist_target, clampf(7.5f * dt, 0.0f, 1.0f));
 
         float cam_smooth = clampf(7.5f * dt, 0.0f, 1.0f);
-        cam_look_x = lerpf(cam_look_x, px + cover_lean_x * 0.5f, cam_smooth);
-        cam_look_y = lerpf(cam_look_y, py + (ragdoll_mode ? 0.55f : (in_cover && !peeking_shot ? 0.95f : 1.25f)) + recoil_kick * 0.14f, cam_smooth);
-        cam_look_z = lerpf(cam_look_z, pz + cover_lean_z * 0.5f, cam_smooth);
+        cam_look_x = lerpf(cam_look_x, px + cover_peek_x * 0.5f, cam_smooth);
+        cam_look_y = lerpf(cam_look_y, py + (ragdoll_mode ? 0.55f : (in_cover && !peeking_shot ? 0.90f : 1.25f)) + recoil_kick * 0.14f, cam_smooth);
+        cam_look_z = lerpf(cam_look_z, pz + cover_peek_z * 0.5f, cam_smooth);
 
         float horiz_dist = cosf(cam_pitch) * cam_dist;
         float eye_x = cam_look_x - sinf(cam_yaw) * horiz_dist;
@@ -1174,9 +1258,9 @@ int main(void) {
 
         draw_horse_mount(&horse);
 
-        float torso_y = mounted ? (py - 0.18f) : (py + 0.35f + ((in_cover && !peeking_shot) ? -0.14f : 0.0f));
+        float torso_y = mounted ? (py - 0.18f) : (py + 0.35f + ((in_cover && !peeking_shot) ? -0.18f : 0.0f));
         unsigned int torso_col = ragdoll_mode ? 0xFF3A48C8 : (sprinting ? 0xFF3D3732 : 0xFF2B2A29);
-        draw_box_entity(px + cover_lean_x * 0.5f, torso_y, pz + cover_lean_z * 0.5f,
+        draw_box_entity(px + cover_peek_x * 0.5f, torso_y, pz + cover_peek_z * 0.5f,
                         yaw, pitch, roll, 0.64f, 0.82f, 0.42f, torso_col);
 
         if (!mounted) {
