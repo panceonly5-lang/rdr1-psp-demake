@@ -127,5 +127,5 @@ static unsigned int height_to_color(float h, int shade_boost) {
     r = (int)clampf((float)r, 0.0f, 255.0f);
     g = (int)clampf((float)g, 0.0f, 255.0f);
     b = (int)clampf((float)b, 0.0f, 255.0f);
-    return 0xFF000000 | ((b & 0xFF) << 16) | ((ig_or_g: g & 0xFF) << 8) | (r & 0xFF);
+    return 0xFF000000 | ((b & 0xFF) << 16) | ((g & 0xFF) << 8) | (r & 0xFF);
 }
