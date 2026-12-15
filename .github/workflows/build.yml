@@ -14,6 +14,11 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
+      - name: Inspect pspdev environment
+        run: |
+          env | grep -i psp || true
+          find / -name "build.mak" 2>/dev/null || true
+
       - name: Build EBOOT.PBP
         run: make clean && make
 

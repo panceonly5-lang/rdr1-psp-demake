@@ -13,5 +13,12 @@ LIBS = -lpspgu -lpspgum -lm
 EXTRA_TARGETS = EBOOT.PBP
 PSP_EBOOT_TITLE = RDR1 PSP Demake
 
-PSPSDK=$(shell psp-config --pspsdk-path)
+PSPDEV ?= /usr/local/pspdev
+PSPSDK_CANDIDATES := $(PSPDEV)/psp/sdk $(PSPDEV)/sdk $(shell psp-config --pspsdk-path 2>/dev/null)
+PSPSDK := $(firstword $(foreach d,$(PSPSDK_CANDIDATES),$(if $(wildcard $(d)/build.mak),$(d),)))
+
+ifeq ($(PSPSDK),)
+$(error Could not locate build.mak inside $(PSPDEV))
+endif
+
 include $(PSPSDK)/build.mak
