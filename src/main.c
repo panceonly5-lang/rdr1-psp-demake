@@ -286,8 +286,7 @@ static void init_props(void) {
 
     for (int i = 0; i < PROP_COUNT; i++) {
         float px = layout[i][0];
-        float pz = layout[i][2 - 1]; /* x = [0], z = [1] */
-        pz = layout[i][1];
+        float pz = layout[i][1];
         float sx = layout[i][2];
         float sy = layout[i][3];
         float sz = layout[i][4];
@@ -498,6 +497,159 @@ static void draw_horse_mount(const Mount *m) {
                     0.18f, 0.72f, 0.18f, 0xFF2B180D);
 }
 
+static void draw_john_marston(float px, float py, float pz,
+                               float yaw, float pitch, float roll,
+                               float stride_phase, float speed_ratio,
+                               int mounted, int aiming, int dead_eye_active,
+                               int sprinting, int in_cover, int peeking,
+                               int ragdoll, float vx, float vy, float vz,
+                               float peek_x, float peek_z) {
+    float fx = sinf(yaw);
+    float fz = cosf(yaw);
+    float rx = -cosf(yaw);
+    float rz = sinf(yaw);
+
+    float draw_x = px + peek_x * 0.55f;
+    float draw_z = pz + peek_z * 0.55f;
+    float crouch_drop = (in_cover && !peeking && !mounted && !ragdoll) ? -0.22f : 0.0f;
+    float bob = (!mounted && !ragdoll) ? (fabsf(sinf(stride_phase)) * 0.05f * speed_ratio) : 0.0f;
+
+    float hip_y = mounted ? (py - 0.24f) : (py + 0.52f + crouch_drop + bob);
+
+    unsigned int col_hat_brim  = 0xFF1A1715;
+    unsigned int col_hat_crown = 0xFF24201D;
+    unsigned int col_skin      = dead_eye_active ? 0xFFC8D6E8 : 0xFF78A8D8;
+    unsigned int col_shirt     = 0xFFD4D8DC;
+    unsigned int col_vest      = ragdoll ? 0xFF3A48C8 : (sprinting ? 0xFF2B2724 : 0xFF1F1D1B);
+    unsigned int col_pants     = 0xFF262321;
+    unsigned int col_gun       = 0xFF5A6066;
+
+    /* --- LEGS --- */
+    float leg_swing = sinf(stride_phase) * (0.22f + speed_ratio * 0.42f);
+    float l_leg_x = draw_x - rx * 0.14f;
+    float l_leg_z = draw_z - rz * 0.14f;
+    float r_leg_x = draw_x + rx * 0.14f;
+    float r_leg_z = draw_z + rz * 0.14f;
+
+    float l_leg_pitch = pitch;
+    float r_leg_pitch = pitch;
+    float l_leg_roll  = roll;
+    float r_leg_roll  = roll;
+    float leg_y = hip_y - 0.48f;
+
+    if (mounted) {
+        l_leg_x = draw_x - rx * 0.44f + fx * 0.05f;
+        l_leg_z = draw_z - rz * 0.44f + fz * 0.05f;
+        r_leg_x = draw_x + rx * 0.44f + fx * 0.05f;
+        r_leg_z = draw_z + rz * 0.44f + fz * 0.05f;
+        leg_y = hip_y - 0.36f;
+        l_leg_pitch = pitch + 0.55f;
+        r_leg_pitch = pitch + 0.55f;
+        l_leg_roll = roll - 0.25f;
+        r_leg_roll = roll + 0.25f;
+    } else if (ragdoll) {
+        l_leg_x += -vx * 0.06f;
+        l_leg_z += -vz * 0.06f;
+        r_leg_x +=  vx * 0.06f;
+        r_leg_z +=  vz * 0.06f;
+        leg_y = hip_y - 0.35f - vy * 0.02f;
+        l_leg_pitch = pitch + 0.75f;
+        r_leg_pitch = pitch - 0.65f;
+    } else if (!in_cover || peeking) {
+        l_leg_x += fx * leg_swing;
+        l_leg_z += fz * leg_swing;
+        r_leg_x -= fx * leg_swing;
+        r_leg_z -= fz * leg_swing;
+        l_leg_pitch = pitch + leg_swing * 1.15f;
+        r_leg_pitch = pitch - leg_swing * 1.15f;
+    }
+
+    draw_box_entity(l_leg_x, leg_y, l_leg_z, yaw, l_leg_pitch, l_leg_roll,
+                    0.18f, 0.50f, 0.20f, col_pants);
+    draw_box_entity(r_leg_x, leg_y, r_leg_z, yaw, r_leg_pitch, r_leg_roll,
+                    0.18f, 0.50f, 0.20f, col_pants);
+
+    /* --- TORSO --- */
+    float torso_pitch = pitch + (sprinting ? 0.14f : 0.0f) + ((in_cover && !peeking) ? 0.28f : 0.0f);
+    float lean_fwd = sinf(torso_pitch) * 0.26f;
+    float torso_x = draw_x + fx * lean_fwd;
+    float torso_y = hip_y + 0.02f;
+    float torso_z = draw_z + fz * lean_fwd;
+
+    draw_box_entity(torso_x + fx * 0.03f, torso_y + 0.02f, torso_z + fz * 0.03f,
+                    yaw, torso_pitch, roll,
+                    0.40f, 0.54f, 0.24f, col_shirt);
+    draw_box_entity(torso_x, torso_y, torso_z,
+                    yaw, torso_pitch, roll,
+                    0.50f, 0.58f, 0.28f, col_vest);
+
+    /* --- ARMS --- */
+    float shoulder_y = torso_y + 0.46f * cosf(torso_pitch);
+    float shoulder_fwd = 0.46f * sinf(torso_pitch);
+    float l_arm_x = torso_x - rx * 0.31f + fx * shoulder_fwd;
+    float l_arm_z = torso_z - rz * 0.31f + fz * shoulder_fwd;
+    float r_arm_x = torso_x + rx * 0.31f + fx * shoulder_fwd;
+    float r_arm_z = torso_z + rz * 0.31f + fz * shoulder_fwd;
+
+    float l_arm_pitch = torso_pitch - leg_swing * 0.85f;
+    float r_arm_pitch = torso_pitch + leg_swing * 0.85f;
+    float arm_y = shoulder_y - 0.42f;
+
+    if (ragdoll) {
+        l_arm_x += -rx * 0.12f - vx * 0.05f;
+        l_arm_z += -rz * 0.12f - vz * 0.05f;
+        r_arm_x +=  rx * 0.12f + vx * 0.05f;
+        r_arm_z +=  rz * 0.12f + vz * 0.05f;
+        arm_y = shoulder_y - 0.25f;
+        l_arm_pitch = torso_pitch - 1.1f;
+        r_arm_pitch = torso_pitch + 0.9f;
+    } else if (aiming || dead_eye_active) {
+        r_arm_x = torso_x + rx * 0.24f + fx * (shoulder_fwd + 0.24f);
+        r_arm_z = torso_z + rz * 0.24f + fz * (shoulder_fwd + 0.24f);
+        arm_y = shoulder_y - 0.12f;
+        r_arm_pitch = 1.38f;
+        l_arm_pitch = torso_pitch + 0.20f;
+
+        float gun_x = r_arm_x + fx * 0.28f;
+        float gun_y = arm_y + 0.16f;
+        float gun_z = r_arm_z + fz * 0.28f;
+        draw_box_entity(gun_x, gun_y, gun_z, yaw, 0.0f, roll,
+                        0.06f, 0.08f, 0.28f, col_gun);
+    } else {
+        l_arm_x -= fx * leg_swing * 0.55f;
+        l_arm_z -= fz * leg_swing * 0.55f;
+        r_arm_x += fx * leg_swing * 0.55f;
+        r_arm_z += fz * leg_swing * 0.55f;
+    }
+
+    draw_box_entity(l_arm_x, arm_y, l_arm_z, yaw, l_arm_pitch, roll,
+                    0.15f, 0.44f, 0.16f, col_vest);
+    draw_box_entity(r_arm_x, arm_y, r_arm_z, yaw, r_arm_pitch, roll,
+                    0.15f, 0.44f, 0.16f, col_vest);
+
+    /* --- HEAD & COWBOY HAT --- */
+    float neck_y = torso_y + 0.58f * cosf(torso_pitch);
+    float neck_fwd = 0.58f * sinf(torso_pitch);
+    float head_x = torso_x + fx * neck_fwd;
+    float head_y = neck_y + 0.02f;
+    float head_z = torso_z + fz * neck_fwd;
+
+    if (ragdoll) {
+        head_x += -vx * 0.05f;
+        head_z += -vz * 0.05f;
+        head_y = neck_y + 0.05f;
+    }
+
+    draw_box_entity(head_x, head_y, head_z, yaw, torso_pitch * 0.8f, roll,
+                    0.26f, 0.28f, 0.26f, col_skin);
+
+    float hat_base_y = head_y + 0.27f;
+    draw_box_entity(head_x, hat_base_y, head_z, yaw, torso_pitch * 0.8f, roll,
+                    0.56f, 0.05f, 0.58f, col_hat_brim);
+    draw_box_entity(head_x, hat_base_y + 0.04f, head_z, yaw, torso_pitch * 0.8f, roll,
+                    0.24f, 0.14f, 0.28f, col_hat_crown);
+}
+
 static void init_gu(void) {
     sceGuInit();
     sceGuStart(GU_DIRECT, g_list);
@@ -573,8 +725,6 @@ int main(void) {
     float round_reset_timer = 0.0f;
     float ragdoll_recover_timer = 0.0f;
 
-    float head_ox = 0.0f, head_oy = 1.18f, head_oz = 0.0f;
-    float limb_ox = 0.0f, limb_oy = 0.45f, limb_oz = 0.0f;
     float cover_peek_x = 0.0f, cover_peek_z = 0.0f;
     float dpad_peek_x = 0.0f, dpad_peek_z = 0.0f;
 
@@ -986,12 +1136,6 @@ int main(void) {
                 yaw = horse.yaw;
                 pitch = horse.pitch;
                 roll = horse.roll;
-                head_ox = sinf(yaw) * 0.14f;
-                head_oy = 0.62f;
-                head_oz = cosf(yaw) * 0.14f;
-                limb_ox = 0.0f;
-                limb_oy = -0.15f;
-                limb_oz = 0.0f;
                 cover_peek_x = 0.0f;
                 cover_peek_z = 0.0f;
             }
@@ -1072,7 +1216,6 @@ int main(void) {
 
                 int low_cover = in_cover && (g_props[near_cover].sy < 1.8f);
                 float crouch_pitch = (in_cover && !peeking_shot) ? (low_cover ? 0.28f : 0.42f) : 0.0f;
-                float crouch_drop  = (in_cover && !peeking_shot) ? (low_cover ? -0.18f : -0.32f) : 0.0f;
                 float lean = clampf(horiz_speed / 11.0f, 0.0f, 1.0f) * (sprinting ? 0.22f : 0.10f) + crouch_pitch;
                 pitch = lerpf(pitch, lean, clampf(12.0f * world_dt, 0.0f, 1.0f));
                 roll = lerpf(roll, 0.0f, clampf(12.0f * world_dt, 0.0f, 1.0f));
@@ -1101,15 +1244,6 @@ int main(void) {
                 }
                 cover_peek_x = lerpf(cover_peek_x, tgt_peek_x, clampf(12.0f * world_dt, 0.0f, 1.0f));
                 cover_peek_z = lerpf(cover_peek_z, tgt_peek_z, clampf(12.0f * world_dt, 0.0f, 1.0f));
-
-                float bob = grounded ? fabsf(sinf(stride_phase)) * 0.08f : 0.0f;
-                head_ox = lerpf(head_ox, sinf(yaw) * (0.12f + lean * 0.35f) + cover_peek_x, clampf(14.0f * world_dt, 0.0f, 1.0f));
-                head_oy = lerpf(head_oy, 1.16f + bob + crouch_drop, clampf(14.0f * world_dt, 0.0f, 1.0f));
-                head_oz = lerpf(head_oz, cosf(yaw) * (0.12f + lean * 0.35f) + cover_peek_z, clampf(14.0f * world_dt, 0.0f, 1.0f));
-
-                limb_ox = lerpf(limb_ox, -sinf(yaw) * sinf(stride_phase) * 0.25f, clampf(14.0f * world_dt, 0.0f, 1.0f));
-                limb_oy = lerpf(limb_oy, 0.35f + bob * 0.5f + crouch_drop * 0.5f, clampf(14.0f * world_dt, 0.0f, 1.0f));
-                limb_oz = lerpf(limb_oz, -cosf(yaw) * sinf(stride_phase) * 0.25f, clampf(14.0f * world_dt, 0.0f, 1.0f));
             } else {
                 cover_peek_x = 0.0f;
                 cover_peek_z = 0.0f;
@@ -1151,20 +1285,6 @@ int main(void) {
                     spin_x = spin_z = 0.0f;
                     grounded = 1;
                 }
-
-                float th_x = -vx * 0.09f + sinf(pitch) * 0.35f;
-                float th_y = 0.82f - vy * 0.04f + cosf(roll) * 0.15f;
-                float th_z = -vz * 0.09f + cosf(pitch) * 0.35f;
-                head_ox = lerpf(head_ox, th_x, clampf(7.5f * world_dt, 0.0f, 1.0f));
-                head_oy = lerpf(head_oy, th_y, clampf(7.5f * world_dt, 0.0f, 1.0f));
-                head_oz = lerpf(head_oz, th_z, clampf(7.5f * world_dt, 0.0f, 1.0f));
-
-                float tl_x = vx * 0.08f - sinf(roll) * 0.35f;
-                float tl_y = 0.28f + sinf(pitch) * 0.15f;
-                float tl_z = vz * 0.08f - cosf(roll) * 0.35f;
-                limb_ox = lerpf(limb_ox, tl_x, clampf(7.5f * world_dt, 0.0f, 1.0f));
-                limb_oy = lerpf(limb_oy, tl_y, clampf(7.5f * world_dt, 0.0f, 1.0f));
-                limb_oz = lerpf(limb_oz, tl_z, clampf(7.5f * world_dt, 0.0f, 1.0f));
             }
 
             float body_r = 0.45f;
@@ -1219,7 +1339,7 @@ int main(void) {
                     float pdz = g_bullets[i].z - g_props[p].z;
                     if ((pdx * pdx + pdz * pdz) <= (g_props[p].radius * g_props[p].radius) &&
                         g_bullets[i].y >= g_props[p].y &&
-                        g_bullets[i].y <= g_props[i].y + g_props[p].sy) {
+                        g_bullets[i].y <= g_props[p].y + g_props[p].sy) {
                         blocked_by_cover = 1;
                         break;
                     }
@@ -1402,20 +1522,14 @@ int main(void) {
 
         draw_horse_mount(&horse);
 
-        float torso_y = mounted ? (py - 0.18f) : (py + 0.35f + ((in_cover && !peeking_shot) ? -0.18f : 0.0f));
-        unsigned int torso_col = ragdoll_mode ? 0xFF3A48C8 : (sprinting ? 0xFF3D3732 : 0xFF2B2A29);
-        draw_box_entity(px + cover_peek_x * 0.5f, torso_y, pz + cover_peek_z * 0.5f,
-                        yaw, pitch, roll, 0.64f, 0.82f, 0.42f, torso_col);
-
-        if (!mounted) {
-            draw_box_entity(px + limb_ox, py + limb_oy, pz + limb_oz,
-                            yaw, pitch * 0.8f + sinf(stride_phase) * 0.45f, roll,
-                            0.50f, 0.42f, 0.36f, 0xFF4A423B);
-        }
-
-        draw_box_entity(px + head_ox, py + head_oy, pz + head_oz,
-                        yaw, pitch * 1.25f, roll * 1.25f,
-                        0.32f, 0.32f, 0.32f, 0xFFE0B070);
+        float spd_ratio = clampf(sqrtf(vx * vx + vz * vz) / 11.0f, 0.0f, 1.0f);
+        draw_john_marston(px, py, pz,
+                          yaw, pitch, roll,
+                          stride_phase, spd_ratio,
+                          mounted, aiming, dead_eye_active,
+                          sprinting, in_cover, peeking_shot,
+                          ragdoll_mode, vx, vy, vz,
+                          cover_peek_x, cover_peek_z);
 
         sceGuFinish();
         sceGuSync(0, 0);
